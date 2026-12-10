@@ -20,7 +20,37 @@ this README describes upstream's design, which is otherwise unchanged):
 * **Chain.** It's all-flagship: 3mo -> 6mo -> 9mo -> 12mo -> 18mo -> 24mo, each a
   `gf_prod_<run>_flagship` store. The 9mo no longer mirrors upstream's live v9
   run, so `NineMonthIdentityTest` is skipped.
-* **MPI.** Not ported yet: the dispatch still uses upstream's `mpiexec` lines.
+* **MPI.** The job runs the driver through `gf_mpiexec` in
+  `scripts/flagship/accre_job.sh`, which uses the env's conda-forge Open MPI 5:
+  ```
+  mpiexec -n $SLURM_NTASKS --mca pml ob1 --mca btl self,sm \
+          --map-by slot:PE=$SLURM_CPUS_PER_TASK --bind-to core --report-bindings
+  ```
+  - Messages go over shared memory, with no UCX; the ranks exchange only pickled
+    host data.
+  - Each rank gets its `--cpus-per-task` cores to itself, which its EMRI
+    trajectory workers inherit.
+  - The cluster modules' `OMPI_MCA_*`, `PRTE_MCA_*`, `I_MPI_*` and
+    `UCX_MODULE_DIR` settings are cleared first.
+  - Multi-node is not ported: `NODES>1` is refused at submit, and
+    `SLURM_NNODES>1` is refused in the job.
+* **Run record.** Before the launch, `gf_write_run_record` writes
+  `${STORE_DIR}/run_records/<jobid>_<UTC>/`, because ACCRE's Slurm keeps no job
+  scripts or environments. It contains:
+  - `env.txt`, with secret-looking names masked;
+  - `git.txt`, with branch, HEAD, status and diff of every stack repo;
+  - `pip_freeze.txt`;
+  - `job.txt`, from `scontrol show job`;
+  - `launcher.sh`, the script as run.
+* **MPI smoke test.** `sbatch scripts/flagship/accre_mpi_smoke.sh` checks the
+  same launch without the Mojito data, on 2 H200s with 4 ranks in about 20
+  minutes:
+  - rank count, per-rank core binding and an allreduce;
+  - the real driver's rank layout and GPU picks (`GF_LAYOUT_DRY_RUN=1`);
+  - the run record.
+
+  It ends with `ALL PROBES PASSED` / exit 0. For other shapes, set `--gres`,
+  `--ntasks` and `NGPUS` on the `sbatch` line (see the script header).
 
 Overrides on the launch line (none needs a rebuild):
 
@@ -31,6 +61,7 @@ Overrides on the launch line (none needs a rebuild):
 | `ACCOUNT` | `taylor_group_acc` |
 | `GPU_TYPE` | `nvidia_h200` |
 | `MEM` | `<NGPUS*256>G` |
+| `WALLTIME` | `200:00:00` (any Slurm time format; `batch_gpu` max 14 days) |
 | `NODES` | 1 |
 | `GF_CONDA_ENV` | `erebor-env-2` |
 | `LAT_ROOT` | the fixed clone above |

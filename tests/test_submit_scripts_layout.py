@@ -3435,6 +3435,16 @@ def _routing_ntasks(script, run_tasks):
     return f"--ntasks={run_tasks + (1 if script in _MONITOR_OR_FLAGSHIP else 0)}"
 
 
+def _routing_shape(script, ngpus, upstream_nodes):
+    """``(--nodes=, --gres=)`` a launcher passes for ``NGPUS=ngpus``. ACCRE fork
+    (accre-global-fit): the flagship launchers put every NGPUS on ONE H200 node;
+    upstream's production scripts keep their multi-node shapes."""
+    if script in FLAGSHIP_SCRIPTS:
+        return "--nodes=1", f"--gres=gpu:nvidia_h200:{ngpus}"
+    return (f"--nodes={upstream_nodes}",
+            f"--gres=gpu:{int(ngpus) // upstream_nodes}")
+
+
 def _shell_block(text, start, end_marker):
     """``text[start : end]`` where ``end`` is the first ``end_marker`` after it."""
     i = text.index(start)
@@ -3485,8 +3495,9 @@ class GpuRoutingDispatchTest(unittest.TestCase):
                 lines = self._run(script, {"NGPUS": "8", "GF_GPU_ROUTING": "1"})
                 # 8 compute ranks + the saver (+ the monitor rank), 4 nodes
                 self.assertIn(_routing_ntasks(script, 9), lines)
-                self.assertIn("--nodes=4", lines)
-                self.assertIn("--gres=gpu:2", lines)
+                nodes, gres = _routing_shape(script, 8, 4)
+                self.assertIn(nodes, lines)
+                self.assertIn(gres, lines)
                 (exp,) = self._export(lines)
                 self.assertTrue(exp.endswith(",GF_GPU_ROUTING=1"), exp)
                 text = "\n".join(lines)
@@ -3520,7 +3531,7 @@ class GpuRoutingDispatchTest(unittest.TestCase):
                 with self.subTest(script=os.path.basename(script), ngpus=ngpus):
                     lines = self._run(script, {"NGPUS": ngpus})
                     self.assertIn(_routing_ntasks(script, tasks), lines)
-                    self.assertIn(f"--nodes={nodes}", lines)
+                    self.assertIn(_routing_shape(script, ngpus, nodes)[0], lines)
                     (exp,) = self._export(lines)
                     self.assertNotIn("GF_GPU_ROUTING", exp)
                     self.assertTrue(

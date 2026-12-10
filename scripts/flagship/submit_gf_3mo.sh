@@ -52,14 +52,14 @@
 #SBATCH --gres=gpu:nvidia_h200:2  # ACCRE: DEFAULT 2 H200 GPUs (GPUS below are LOCAL indices)
 #SBATCH --nodes=1                 # ACCRE: every NGPUS shape is ONE node (hgx03, 8x H200)
 #SBATCH --ntasks=3                # DEFAULT/fallback only (legacy layout: main
-                                  # + stopped spare + SAVER rank, mpiexec -n 3);
+                                  # + stopped spare + SAVER rank, 3 MPI ranks);
                                   # the NGPUS self-dispatch below computes the
                                   # real rank count from GPUS_PER_RANK/
                                   # RANKS_PER_GPU/GF_LEGACY_RANK_LAYOUT and
                                   # passes --ntasks explicitly on `exec sbatch`
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=512G                # ACCRE: 256G per GPU (the node is shared; --mem=0 would claim all 2.2 TB)
-#SBATCH --time=24:00:00
+#SBATCH --time=200:00:00          # ACCRE: 200 h default; WALLTIME= overrides on the direct launch
 #SBATCH --output=/data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf3mo_flagship_%j.log     # combined stdout+stderr (captures [MAXLOGL]/[BENCH])
 # ----------------------------------------------------------------------------
 
@@ -69,7 +69,9 @@ set -euo pipefail
 # ---- now derives from the GPU count) ---------------------------------
 # ACCRE (accre-global-fit fork): NGPUS=2|4|8 -> partition batch_gpu, account
 # taylor_group_acc, ONE node with --gres=gpu:nvidia_h200:<NGPUS> and
-# --mem=<NGPUS*256>G (overridable: PARTITION, ACCOUNT, GPU_TYPE, MEM, NODES).
+# --mem=<NGPUS*256>G, --time=200:00:00 (overridable: PARTITION, ACCOUNT, GPU_TYPE,
+# MEM, WALLTIME; NODES>1 is refused: the Open MPI launch in accre_job.sh is
+# single-node only).
 # The stack is built -march=native on hgx03 (Zen 5, sm_90), hence H200 only.
 # (Upstream: NGPUS=2 -> gpu-80-spot 1 node; NGPUS=4 -> gpu-80-ondemand,
 # 2 NODES x 2 GPUs.) #SBATCH lines are static comments, so neither the
@@ -93,8 +95,8 @@ set -euo pipefail
 # ruling). GF_LEGACY_RANK_LAYOUT=1 still selects today's single-compute-rank
 # layout for a 1-node job (rollback knob). A MULTI-NODE job cannot use the
 # legacy layout (it cannot span nodes), so _NODES>1 forces
-# GF_LEGACY_RANK_LAYOUT=0 regardless of any pre-set value (on ACCRE every
-# default shape is 1 node, so this only bites with an explicit NODES>1).
+# GF_LEGACY_RANK_LAYOUT=0 regardless of any pre-set value (on ACCRE NODES>1 is
+# refused at submit, so this never bites).
 #
 # Inside the job, the GPU list further below derives from what slurm
 # ACTUALLY granted (SLURM_GPUS_ON_NODE), so a manual
@@ -197,19 +199,29 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
   _ACCOUNT=${ACCOUNT:-taylor_group_acc}
   # Memory: 256G per GPU by default (~1/8 of hgx03's 2.2 TB per GPU); the node
   # is shared, so the upstream --mem=0 (whole node) is not used.
-  ##NEEDS REVIEW: 256G/GPU is a share-of-node choice, not a measured peak; check
-  ## the job's MaxRSS (sacct) on the first runs and adjust the default or set MEM=.
   _MEM=${MEM:-$(( NGPUS * 256 ))G}
+  # Wall-time cap: 200 h by default (batch_gpu allows 14 days). Any Slurm time
+  # format, e.g. WALLTIME=48:00:00 or WALLTIME=3-00:00:00. Named WALLTIME, not
+  # TIME: GNU time(1) reads TIME as its output format.
+  _TIME=${WALLTIME:-200:00:00}
   # NODES=<n> spreads the NGPUS GPUs over n nodes (gres = NGPUS/n per node).
   # One-walker replica gates (2026-09-16 ruling: test ACROSS nodes):
   # NGPUS=2 NODES=2 -> 2 nodes x gpu:1, one replica per node;
   # NGPUS=4 NODES=4 -> 4 nodes x gpu:1. Unset = the NGPUS table above.
+  # (ACCRE: only NODES=1 passes the refusal just below.)
   NODES=${NODES:-}
   if [ -n "${NODES}" ]; then
     if [ "${NODES}" -lt 1 ] || [ $(( NGPUS % NODES )) -ne 0 ]; then
       echo "[SUBMIT] NODES=${NODES} must be >= 1 and divide NGPUS=${NGPUS}."; exit 2
     fi
     _NODES=${NODES}; _GRES=gpu:${_GPU_TYPE}:$(( NGPUS / NODES ))
+  fi
+  # ACCRE: the job launches with the env's Open MPI on ONE node only
+  # (scripts/flagship/accre_job.sh); upstream's multi-node path was Intel MPI.
+  if [ "${_NODES}" -gt 1 ]; then
+    echo "[SUBMIT] REFUSING: NODES=${_NODES} > 1. Multi-node launch is not ported to"
+    echo "[SUBMIT]   Open MPI on ACCRE (scripts/flagship/accre_job.sh); use NODES=1."
+    exit 2
   fi
   if [ "${_NODES}" -gt 1 ]; then
     GF_LEGACY_RANK_LAYOUT=0    # the legacy single-compute-rank layout cannot span nodes
@@ -264,7 +276,7 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
     fi
     _gf_gpus_trap "${_NW_PER}" "${_k}" "${_NW_SUBMIT}" "${N_COMPUTE}" || exit 2
   fi
-  echo "[SUBMIT] NGPUS=${NGPUS} -> sbatch --partition=${_NGPU_PART} --account=${_ACCOUNT} --gres=${_GRES} --nodes=${_NODES} --mem=${_MEM} --ntasks=${NTASKS} (N_COMPUTE=${N_COMPUTE} compute ranks + 1 saver + GF_MONITOR_RANK=${GF_MONITOR_RANK} monitor)"
+  echo "[SUBMIT] NGPUS=${NGPUS} -> sbatch --partition=${_NGPU_PART} --account=${_ACCOUNT} --gres=${_GRES} --nodes=${_NODES} --mem=${_MEM} --time=${_TIME} --ntasks=${NTASKS} (N_COMPUTE=${N_COMPUTE} compute ranks + 1 saver + GF_MONITOR_RANK=${GF_MONITOR_RANK} monitor)"
   _DIST_FLAG=""
   if [ "${_NODES}" -gt 1 ]; then
     _DIST_FLAG="--distribution=cyclic"
@@ -279,7 +291,7 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
   fi
   echo "[SUBMIT] --cpus-per-task=${_CPT} (EMRI_LIKELIHOOD=${EMRI_LIKELIHOOD:-direct}, EMRI_TRAJ_WORKERS=${EMRI_TRAJ_WORKERS:-8})"
   exec sbatch --partition="${_NGPU_PART}" --account="${_ACCOUNT}" --gres="${_GRES}" \
-       --nodes="${_NODES}" --mem="${_MEM}" \
+       --nodes="${_NODES}" --mem="${_MEM}" --time="${_TIME}" \
        --ntasks="${NTASKS}" --cpus-per-task="${_CPT}" ${_DIST_FLAG} \
        --export=ALL,NGPUS="${NGPUS}",GPUS_PER_RANK="${GPUS_PER_RANK}",RANKS_PER_GPU="${RANKS_PER_GPU}",GF_LEGACY_RANK_LAYOUT="${GF_LEGACY_RANK_LAYOUT}",GF_MONITOR_RANK="${GF_MONITOR_RANK}"${_ROUTING_EXPORT} \
        "$0" "$@"
@@ -5625,48 +5637,17 @@ if bad:
 print("[SOURCES] preflight OK.")
 PYEOF
 
-if [ "${SLURM_NNODES:-1}" -gt 1 ]; then
-  # Multi-node launch = Intel MPI's OWN launcher (hydra) bootstrapped from the
-  # SLURM allocation, NOT `srun --mpi=...` (WP7 Step 0, 2026-09-16): on this
-  # cluster `srun` without PMI gives every rank a size-1 world, and
-  # `srun --mpi=pmix` bootstraps but Intel MPI's OFI business-card exchange
-  # then fails ("Missing hostname ... in business card"). `-ppn 1` places
-  # consecutive ranks round-robin over the hosts (A,B,A,B,...) = the cyclic
-  # placement the walker-block layout wants: head + saver on node A, the
-  # compute ranks spread over both nodes. UCX finds no cross-node transport
-  # here (only self/sysv/posix/cma), so the fabric is pinned to libfabric's
-  # tcp provider -- correctness first; a faster provider is a WP7 Step 4
-  # measurement, not a launch requirement.
-  # SLURM_NTASKS is always set inside a job step; the :-3 default matches the
-  # mpiexec branch below so an odd/manual allocation still launches the
-  # head+compute+saver shape instead of dying on an unset var under `set -u`.
-  export I_MPI_HYDRA_BOOTSTRAP=slurm I_MPI_FABRICS=shm:ofi FI_PROVIDER=tcp
-  # Makes `-ppn 1` above actually bind: with the SLURM bootstrap, hydra
-  # otherwise honours the scheduler's PER-NODE TASK COUNTS over -ppn. With
-  # placement respect OFF the round robin is A,B,A,B,A -- two compute ranks
-  # per 2-GPU node, which is what the walker-block layout wants.
-  #
-  # ⚠ NOT REQUIRED ON THIS SCRIPT'S NORMAL PATH, and I first recorded it as a
-  # launch blocker in error (corrected 2026-09-24 by the rank-layout session,
-  # with hardware corroboration). The self-dispatch block above passes
-  # --distribution=cyclic whenever _NODES > 1, and cyclic already lands 5
-  # tasks over 2 nodes as A:{0,2,4} B:{1,3} -- node A takes compute 0,
-  # compute 2 and the SAVER, i.e. two compute ranks against a 2-GPU pool.
-  # Pin or no pin, the placement is identical. The discriminator: v8's own
-  # 1yr 4-GPU script never carried the pin and has launched fine.
-  #
-  # WHERE IT IS GENUINELY REQUIRED: any path that SKIPS the dispatch block
-  # and therefore gets no --distribution=cyclic -- a manual
-  # `sbatch --nodes=2 --ntasks=5 <script>` (the script's own comments flag
-  # that case), and the INTERACTIVE allocation, where --ntasks-per-node=3
-  # forces three tasks onto node A and -ppn 1 has to override it. That is
-  # the 2026-09-18 failure the one-walker-replicas note describes.
-  #
-  # Kept as free insurance: identical placement under cyclic, correct
-  # placement without it.
-  export I_MPI_JOB_RESPECT_PROCESS_PLACEMENT=0
-  mpiexec -n "${SLURM_NTASKS:-3}" -ppn 1 python scripts/fstat_proposal/run_combined_staged.py
-else
-  mpiexec -n "${SLURM_NTASKS:-3}" python scripts/fstat_proposal/run_combined_staged.py
-fi
+# ---- MPI launch (ACCRE: conda-forge Open MPI 5, one node) --------------------
+# gf_mpiexec (scripts/flagship/accre_job.sh) clears the cluster modules'
+# OMPI_MCA_*/PRTE_MCA_*/I_MPI_*/UCX_MODULE_DIR, then runs
+#   mpiexec -n $SLURM_NTASKS --mca pml ob1 --mca btl self,sm \
+#           --map-by slot:PE=$SLURM_CPUS_PER_TASK --bind-to core --report-bindings
+# i.e. shared-memory messaging (ranks exchange only pickled host data) and
+# SLURM_CPUS_PER_TASK dedicated cores per rank for its EMRI trajectory workers.
+# It refuses a multi-node allocation. (Upstream's multi-node branch was Intel
+# MPI's hydra with -ppn 1 / I_MPI_*; not ported.) The run record lands in
+# ${STORE_DIR}/run_records/ first, since ACCRE's Slurm keeps no job script/env.
+source scripts/flagship/accre_job.sh
+gf_write_run_record "${STORE_DIR}"
+gf_mpiexec python scripts/fstat_proposal/run_combined_staged.py
 # python scripts/fstat_proposal/run_combined_staged.py   # single-process fallback

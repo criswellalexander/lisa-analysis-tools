@@ -113,7 +113,7 @@ _STUB_SBATCH = """#!/usr/bin/env bash
 for a in "$@"; do printf '%s\\n' "$a"; done
 exit 0
 """
-_DISPATCH_ENV_KEYS = ("SLURM_JOB_ID", "NGPUS", "NODES", "GPUS_PER_RANK", "RANKS_PER_GPU",
+_DISPATCH_ENV_KEYS = ("SLURM_JOB_ID", "NGPUS", "NODES", "WALLTIME", "GPUS_PER_RANK", "RANKS_PER_GPU",
                       "GF_LEGACY_RANK_LAYOUT", "GF_MONITOR_RANK")
 
 
@@ -488,6 +488,9 @@ class PerRunValuesTest(unittest.TestCase):
                     self.assertIn("--gres=gpu:nvidia_h200:2", two)
                     self.assertIn("--mem=512G", two)
                     self.assertIn("--partition=batch_gpu", two)
+                    # wall-time cap: 200 h default, WALLTIME= overrides it
+                    self.assertIn("--time=200:00:00", lines)
+                    self.assertIn("--time=48:00:00", d.run(_path(name), {"WALLTIME": "48:00:00"}))
         finally:
             d.tmp.cleanup()
 
@@ -850,7 +853,10 @@ class RecipeCompositionTest(unittest.TestCase):
         script = ("set -a\nSTORE_DIR=/tmp/flagship_recipe_probe/\n" + "\n".join(lines) + "\n"
                   + "".join(f"{k}={v}\n" for k, v in extra.items())
                   + f"exec {sys.executable} {DRIVER} --print-recipe\n")
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
+        # PYTHONNOUSERSITE=1 as the env's activate hook sets it: with only PATH/HOME
+        # an old user-site (~/.local) numba shadows the env's and breaks the import.
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
+               "PYTHONNOUSERSITE": "1"}
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env,
                            cwd=ROOT, timeout=600)
         if r.returncode != 0:
@@ -887,6 +893,84 @@ class RecipeCompositionTest(unittest.TestCase):
                     self.assertIn("SAMPLED at the END of the cycle", by["gb_search_1"])
                     self.assertNotIn("rj_warm", out)
                 self.assertIn("sobbh_pe/mbh_pe/emri_pe EVERY iteration", by["gb_search_1"])
+
+
+# ---------------------------------------------------------------------------
+_ACCRE_JOB = os.path.join(FLAGSHIP, "accre_job.sh")
+_STUB_MPIEXEC = """#!/usr/bin/env bash
+if [ "$1" = "--version" ]; then echo "mpiexec (stub)"; exit 0; fi
+for a in "$@"; do printf 'ARG %s\\n' "$a"; done
+env | grep -E '^(OMPI_MCA_|PRTE_MCA_|PMIX_MCA_|I_MPI_|UCX_MODULE_DIR)' | sed 's/^/LEAK /'
+exit 0
+"""
+
+
+class AccreMpiLaunchTest(unittest.TestCase):
+    """ACCRE fork: every launcher starts the run through accre_job.sh's
+    ``gf_mpiexec`` (Open MPI, one node), and multi-node is refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="flagship_mpiexec_stub_")
+        stub = os.path.join(self.tmp.name, "mpiexec")
+        with open(stub, "w") as fh:
+            fh.write(_STUB_MPIEXEC)
+        os.chmod(stub, 0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _gf_mpiexec(self, slurm):
+        """Source accre_job.sh and run ``gf_mpiexec python x.py`` against the stub,
+        with cluster-module MPI settings leaked into the environment."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SLURM_")}
+        env["PATH"] = self.tmp.name + os.pathsep + env.get("PATH", "")
+        env.update({"OMPI_MCA_btl": "^openib,ofi", "PRTE_MCA_plm_slurm_args": "--external-launcher",
+                    "I_MPI_HYDRA_BOOTSTRAP": "slurm", "UCX_MODULE_DIR": "/cvmfs/ucx"})
+        env.update(slurm)
+        return subprocess.run(["bash", "-c", f"set -euo pipefail; source {_ACCRE_JOB}; "
+                               "gf_mpiexec python x.py"],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def test_every_launcher_launches_through_gf_mpiexec(self):
+        for name in ORDER:
+            with self.subTest(run=name):
+                lines = executable_lines(_text(name))
+                self.assertIn("source scripts/flagship/accre_job.sh", lines)
+                self.assertIn('gf_write_run_record "${STORE_DIR}"', lines)
+                self.assertIn("gf_mpiexec python scripts/fstat_proposal/run_combined_staged.py",
+                              lines)
+                for l in lines:
+                    self.assertNotRegex(l, r"-ppn|I_MPI_|^\s*mpiexec ")
+
+    def test_single_node_command_line(self):
+        r = self._gf_mpiexec({"SLURM_NNODES": "1", "SLURM_NTASKS": "6",
+                              "SLURM_CPUS_PER_TASK": "10"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        args = [l[4:] for l in r.stdout.splitlines() if l.startswith("ARG ")]
+        self.assertEqual(args, ["-n", "6", "--mca", "pml", "ob1", "--mca", "btl", "self,sm",
+                                "--map-by", "slot:PE=10", "--bind-to", "core",
+                                "--report-bindings", "python", "x.py"])
+        self.assertNotIn("LEAK ", r.stdout)     # cluster-module settings dropped
+
+    def test_multi_node_is_refused(self):
+        r = self._gf_mpiexec({"SLURM_NNODES": "2", "SLURM_NTASKS": "6",
+                              "SLURM_CPUS_PER_TASK": "10"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("ARG ", r.stdout)
+        self.assertIn("REFUSING", r.stdout)
+
+    def test_submit_refuses_nodes_above_one(self):
+        d = _Dispatch()
+        env = dict(os.environ)
+        for key in _DISPATCH_ENV_KEYS:
+            env.pop(key, None)
+        env["PATH"] = d.tmp.name + os.pathsep + env.get("PATH", "")
+        env.update({"NGPUS": "4", "NODES": "2"})
+        r = subprocess.run(["bash", _path("3mo")], env=env, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("REFUSING: NODES=2", r.stdout)
+        self.assertNotIn("--partition=", r.stdout)     # sbatch never reached
 
 
 if __name__ == "__main__":
