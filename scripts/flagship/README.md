@@ -1,5 +1,47 @@
 # The flagship launchers
 
+## ACCRE (branch `accre-global-fit`)
+
+This fork runs the launchers on ACCRE. What differs from upstream (the rest of
+this README describes upstream's design, which is otherwise unchanged):
+
+* **One node.** Every `NGPUS` (2, 4 or 8) runs on a single `batch_gpu` node:
+  `--gres=gpu:nvidia_h200:<NGPUS>`, account `taylor_group_acc`,
+  `--mem=<NGPUS*256>G`. The H200 GPU type is pinned because the stack is built
+  `-march=native` on hgx03 (Zen 5, sm_90).
+* **Environment.** The job does `module load cuda/12.9`, activates the conda env
+  `erebor-env-2`, and runs from the fixed clone
+  `/data/taylor_group/alexander_criswell/LISA/software/global-fit/LISAanalysistools`.
+  `GPU_BACKEND=cuda12x`.
+* **Paths.** `OUTPUT_ROOT` (in `runs.py`) is
+  `/data/taylor_group/alexander_criswell/LISA/global_fit_tests`.
+  `MOJITO_DATA_PATH` and `MOJITO_INFO_PATH` default to
+  `/data/taylor_group/lisa_common_datasets/mojito_light_v1_0_1`.
+* **Chain.** It's all-flagship: 3mo -> 6mo -> 9mo -> 12mo -> 18mo -> 24mo, each a
+  `gf_prod_<run>_flagship` store. The 9mo no longer mirrors upstream's live v9
+  run, so `NineMonthIdentityTest` is skipped.
+* **MPI.** Not ported yet: the dispatch still uses upstream's `mpiexec` lines.
+
+Overrides on the launch line (none needs a rebuild):
+
+| Knob | Default |
+|---|---|
+| `NGPUS` | 4 |
+| `PARTITION` | `batch_gpu` |
+| `ACCOUNT` | `taylor_group_acc` |
+| `GPU_TYPE` | `nvidia_h200` |
+| `MEM` | `<NGPUS*256>G` |
+| `NODES` | 1 |
+| `GF_CONDA_ENV` | `erebor-env-2` |
+| `LAT_ROOT` | the fixed clone above |
+| `GPU_BACKEND` | `cuda12x` |
+| `MOJITO_DATA_PATH` / `MOJITO_INFO_PATH` | the Mojito path above |
+
+```
+NGPUS=2 ./scripts/flagship/submit_gf_3mo.sh   # 1 node x 2 H200, 4 ranks
+./scripts/flagship/submit_gf_3mo.sh           # NGPUS=4: 1 node x 4 H200, 6 ranks
+```
+
 One launcher structure, six observation times. The 9mo v9 run (job 751,
 `scripts/fstat_proposal/submit_gf_9mo_v9.sh`) is the base; every run follows
 its pattern and differs only where the observation time or the parent run

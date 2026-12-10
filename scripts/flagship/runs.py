@@ -22,8 +22,9 @@ from it ONLY where the observation time or the parent run demands:
 * ``MBHB_IDS`` by the two-week rule (every catalogue MBHB merging before
   ``days + 14 d``; ``MBH_MERGER_TIME_BUFFER`` = 14 d everywhere);
 * the PARENT (3mo -> 6mo -> 9mo -> 12mo -> 18mo -> 24mo): GB warm start, noise
-  pin and source warm start all read the previous run's store; the 9mo keeps
-  the LIVE 6mo v9 store it was launched from;
+  pin and source warm start all read the previous run's store (ACCRE fork: an
+  all-flagship chain -- every parent is the previous gf_prod_<run>_flagship
+  store; upstream's 9mo/12mo read their live v9 stores);
 * the 3mo has no parent: no warm start / seed stage / noise pin, psd starts
   at the unequal-arm reference fit and galfor at the INFLATED fitted
   hyperbolic tangent (the no-parent ``#else`` branches of ``launcher.sh.in``).
@@ -33,10 +34,11 @@ from __future__ import annotations
 import dataclasses
 import typing
 
-#: The series tag (store directories, SLURM job names, log stems). The 9mo keeps
-#: its live names (``gf_prod_9mo_v9``) through its explicit fields below.
+#: The series tag (store directories, SLURM job names, log stems). On the ACCRE
+#: fork every run, the 9mo included, uses gf_prod_<run>_flagship / gf<run>_flagship.
 SERIES = "flagship"
-OUTPUT_ROOT = "/shared/data/global_fit_output"
+#: ACCRE: where every run's store directory and SLURM log live.
+OUTPUT_ROOT = "/data/taylor_group/alexander_criswell/LISA/global_fit_tests"
 
 #: One WDM layer = Nf 1440 x dt 2.5 s = 3600 s; Nt = Tobs / LAYER_S (exact at
 #: every flagship Tobs; test_flagship_launchers checks it against
@@ -251,40 +253,29 @@ _add(Run(
 ))
 _add(Run(
     name="9mo", days=270,
-    # THE LIVE RUN (job 751 ff.): the 6mo v9 production store it was launched
-    # from, and its own store / job / log names -- byte-for-byte the launcher
-    # scripts/fstat_proposal/submit_gf_9mo_v9.sh in everything bash executes
-    # (tests/test_flagship_launchers.py::NineMonthIdentityTest).
-    parent=Parent(name="6mo", store_dirname="gf_prod_6mo_v9_4gpu",
-                  base_file_name="gf_prod_6mo", days=180, mbhb_ids="2,5,16,18"),
+    # ACCRE fork: parent = our flagship 6mo, flagship names. (Upstream wires the
+    # 9mo to its LIVE 6mo v9 store gf_prod_6mo_v9_4gpu under the names
+    # gf_prod_9mo_v9 / gf9mo_v9, mirroring scripts/fstat_proposal/
+    # submit_gf_9mo_v9.sh; NineMonthIdentityTest is skipped on the fork.)
+    parent="6mo",
     gb_nleaves_max=20000, gb_n_subbands=4096, gb_rj_inmodel_chunk=16384,
     edge_crop_wavelets=60,
-    store_dirname="gf_prod_9mo_v9", job_name="gf9mo_v9",
     notes=(
-        "THE BASE OF THE SERIES: the launched 9mo v9 (job 751, 2026-10-09; store",
-        "gf_prod_9mo_v9, parent = the LIVE 6mo v9 store gf_prod_6mo_v9_4gpu). This",
-        "file behaves exactly as scripts/fstat_proposal/submit_gf_9mo_v9.sh, and the",
-        "test suite refuses any executable-line drift between the two.",
+        "THE BASE OF THE SERIES (upstream: the launched 9mo v9, job 751). ACCRE",
+        "fork: parent = the flagship 6mo, store gf_prod_9mo_flagship.",
     ),
 ))
 _add(Run(
     name="12mo", days=360,
-    # The parent is a COPY of the 9mo run folder (Mike 2026-10-13: "i will copy
-    # the 9mo to *_copy folder and we should run off that so we do not mess
-    # that up"): every read -- the GB warm-start fit, the psd pin, the source
-    # warm start, the monitor overlay -- goes to gf_prod_9mo_v9_copy, never to
-    # the live gf_prod_9mo_v9 store the 9mo job keeps writing. The copy must
-    # hold the 9mo's primary h5 (gf_prod_9mo_testing.h5; the running backup
-    # copy beside it is the torn-primary fallback). Rename here if the copy
-    # is called something else; the id lists are the 9mo's own.
-    parent=Parent(name="9mo", store_dirname="gf_prod_9mo_v9_copy",
-                  base_file_name="gf_prod_9mo", days=270,
-                  mbhb_ids=mbhb_ids_for(270)),
+    # ACCRE fork: parent = our flagship 9mo (gf_prod_9mo_flagship). (Upstream
+    # reads gf_prod_9mo_v9_copy, a copy of its live 9mo folder.) To launch off a
+    # parent that is still running, point GF_SEED_STORE at its
+    # *_running_backup_copy.h5 on the launch line (README).
+    parent="9mo",
     gb_nleaves_max=20000, gb_n_subbands=4096, gb_rj_inmodel_chunk=16384,
     edge_crop_wavelets=60,
     notes=(
-        "PARENT = gf_prod_9mo_v9_copy, a COPY of the live 9mo run folder taken",
-        "before this launch (Mike 2026-10-13) -- the live store is never read.",
+        "PARENT = the flagship 9mo (ACCRE fork; upstream reads gf_prod_9mo_v9_copy).",
         "GB_WARM_START_LAST_K = the parent's last STORED ROWS (x 4 walkers; a",
         "search stage stores 3 rows per cycle under GB_SEARCH_LEGS=1); set it on",
         "the launch line or as an override here once decided.",

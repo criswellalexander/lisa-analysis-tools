@@ -17,14 +17,14 @@
 #   SIGHET_NT_LAYER=360 (Tobs / 36 h); EDGE_CROP_WAVELETS=90 (sig-het guard needs >= 73);
 #   GB_NLEAVES_MAX=25000, GB_N_SUBBANDS=2048 per GPU, GB_RJ_INMODEL_CHUNK=8192;
 #   MBHB_IDS=0,2,3,4,5,6,7,9,10,12,13,15,16,18,19 (t_c < 540 + 14 d); EMRI / SOBHB: all;
-#   STORE_DIR /shared/data/global_fit_output/gf_prod_18mo_flagship/, BASE_FILE_NAME gf_prod_18mo,
+#   STORE_DIR /data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf_prod_18mo_flagship/, BASE_FILE_NAME gf_prod_18mo,
 #   job gf18mo_flagship, log gf18mo_flagship_<jobid>.log; NGPUS default 4.
-#   PARENT = the 12mo (360 d): GF_SEED_STORE /shared/data/global_fit_output/gf_prod_12mo_flagship/gf_prod_12mo_testing.h5
+#   PARENT = the 12mo (360 d): GF_SEED_STORE /data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf_prod_12mo_flagship/gf_prod_12mo_testing.h5
 #     (GB warm start fitted from its last GB_WARM_START_LAST_K stored rows -> warmstart/gf_prod_12mo_flagship_refereed.npz, auto-built
 #     on the first launch when missing; the psd pinned at its maxlogL cold walker (galfor stays the
 #     hand-set offline estimate, ruling 2026-09-25); the source
 #     warm start copies its SNR > 10 leaves by catalogue id: MBHB 0,2,3,4,5,7,9,10,12,15,16,18, every EMRI / SOBHB; the monitor page overlays
-#     it: GF_MONITOR_ADD_INFO=/shared/data/global_fit_output/gf_prod_12mo_flagship).
+#     it: GF_MONITOR_ADD_INFO=/data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf_prod_12mo_flagship).
 #     The parent store must be COMPLETE and readable when this launches.
 #
 # NOTES:
@@ -46,10 +46,11 @@
 # ============================================================================
 # ---- fill these in ---------------------------------------------------------
 #SBATCH --job-name=gf18mo_flagship   # job name (runs.py)
-#SBATCH --partition=gpu-80-spot   # DEFAULT partition (2-GPU flow); the
-                                  # NGPUS self-dispatch below overrides it
-#SBATCH --gres=gpu:2              # DEFAULT 2 GPUs (GPUS below are LOCAL indices)
-#SBATCH --nodes=1                 # DEFAULT 1 node; NGPUS=4 -> 2 nodes (below)
+#SBATCH --partition=batch_gpu     # ACCRE: DEFAULT partition (plain-sbatch flow);
+                                  # the NGPUS self-dispatch below overrides it
+#SBATCH --account=taylor_group_acc  # ACCRE: account holding the batch_gpu QOS
+#SBATCH --gres=gpu:nvidia_h200:2  # ACCRE: DEFAULT 2 H200 GPUs (GPUS below are LOCAL indices)
+#SBATCH --nodes=1                 # ACCRE: every NGPUS shape is ONE node (hgx03, 8x H200)
 #SBATCH --ntasks=3                # DEFAULT/fallback only (legacy layout: main
                                   # + stopped spare + SAVER rank, mpiexec -n 3);
                                   # the NGPUS self-dispatch below computes the
@@ -57,28 +58,29 @@
                                   # RANKS_PER_GPU/GF_LEGACY_RANK_LAYOUT and
                                   # passes --ntasks explicitly on `exec sbatch`
 #SBATCH --cpus-per-task=2
-#SBATCH --mem=0                   # whole-node memory
+#SBATCH --mem=512G                # ACCRE: 256G per GPU (the node is shared; --mem=0 would claim all 2.2 TB)
 #SBATCH --time=24:00:00
-#SBATCH --output=/shared/data/global_fit_output/gf18mo_flagship_%j.log     # combined stdout+stderr (captures [MAXLOGL]/[BENCH])
+#SBATCH --output=/data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf18mo_flagship_%j.log     # combined stdout+stderr (captures [MAXLOGL]/[BENCH])
 # ----------------------------------------------------------------------------
 
 set -euo pipefail
 
 # ---- GPU-count self-dispatch + rank-layout knobs (2026-09-16: rank count
 # ---- now derives from the GPU count) ---------------------------------
-# NGPUS=2 -> gpu-80-spot, 1 node x 2 GPUs (the unchanged partition);
-# NGPUS=4 -> gpu-80-ondemand, 2 NODES x 2 GPUs each (THE DEFAULT since
-# 2026-10-07, Mike's production line) -- the cluster's real 4-GPU
-# allocation shape (there is no single 4-GPU node; see the design spec's
-# "Context" section). #SBATCH lines are static comments, so neither the
+# ACCRE (accre-global-fit fork): NGPUS=2|4|8 -> partition batch_gpu, account
+# taylor_group_acc, ONE node with --gres=gpu:nvidia_h200:<NGPUS> and
+# --mem=<NGPUS*256>G (overridable: PARTITION, ACCOUNT, GPU_TYPE, MEM, NODES).
+# The stack is built -march=native on hgx03 (Zen 5, sm_90), hence H200 only.
+# (Upstream: NGPUS=2 -> gpu-80-spot 1 node; NGPUS=4 -> gpu-80-ondemand,
+# 2 NODES x 2 GPUs.) #SBATCH lines are static comments, so neither the
 # partition/node/task count can follow an env var through a plain
 # `sbatch <script>`. Instead, run this script DIRECTLY to pick the GPU
 # count and it submits itself with the matching flags:
 #
 #     ./submit_gf_18mo.sh         # THE INTENDED INVOCATION (= NGPUS=4)
-#     NGPUS=2 ./submit_gf_18mo.sh # gpu-80-spot, 1 node x gpu:2
+#     NGPUS=2 ./submit_gf_18mo.sh # batch_gpu, 1 node x gpu:nvidia_h200:2
 #     sbatch  ./submit_gf_18mo.sh # legacy flow: header defaults above
-#                                  # (2 GPUs, gpu-80-spot, --ntasks=3)
+#                                  # (2 H200s, batch_gpu, --ntasks=3)
 #
 # GPUS_PER_RANK (empty = AUTO) / RANKS_PER_GPU (default 1) size the compute
 # rank count: N_COMPUTE = NGPUS * RANKS_PER_GPU / GPUS_PER_RANK.
@@ -89,14 +91,15 @@ set -euo pipefail
 # per rank); the WP7 transport gates (Steps 0-2, 4) passed on the cluster and
 # the 6mo campaign run itself is the statistical read (Step 3 was skipped by
 # ruling). GF_LEGACY_RANK_LAYOUT=1 still selects today's single-compute-rank
-# layout for a 1-node job (rollback knob). NGPUS=4 cannot use the legacy
-# layout (it cannot span nodes), so it forces GF_LEGACY_RANK_LAYOUT=0
-# regardless of any pre-set value.
+# layout for a 1-node job (rollback knob). A MULTI-NODE job cannot use the
+# legacy layout (it cannot span nodes), so _NODES>1 forces
+# GF_LEGACY_RANK_LAYOUT=0 regardless of any pre-set value (on ACCRE every
+# default shape is 1 node, so this only bites with an explicit NODES>1).
 #
 # Inside the job, the GPU list further below derives from what slurm
 # ACTUALLY granted (SLURM_GPUS_ON_NODE), so a manual
-# `sbatch --partition=gpu-80-spot --gres=gpu:2 --nodes=2 <script>` also
-# works.
+# `sbatch --partition=batch_gpu --account=taylor_group_acc --gres=gpu:nvidia_h200:4 <script>`
+# also works.
 #
 # ---- GF_GPU_ROUTING: split EACH WALKER over several GPUs (2026-10-15) -------
 # GPUS_PER_RANK>1 PACKS walkers onto one rank (its GPUs shard the rank's
@@ -173,28 +176,30 @@ _gf_routing_layout() {
   return 0
 }
 if [ -z "${SLURM_JOB_ID:-}" ]; then
-  NGPUS=${NGPUS:-4}                # the run's default (runs.py ngpus_default; 4 = the 2-node on-demand shape since 2026-10-07)
+  NGPUS=${NGPUS:-4}                # the run's default (runs.py ngpus_default; on ACCRE every NGPUS is 1 node)
   GPUS_PER_RANK=${GPUS_PER_RANK:-}
   RANKS_PER_GPU=${RANKS_PER_GPU:-1}
   _k=${GPUS_PER_RANK:-1}
+  # ACCRE: every shape is ONE node of the batch_gpu partition (hgx03 holds
+  # 8x H200), requested by GPU TYPE so the job cannot land on a node the
+  # -march=native / sm_90 build was not made for. (Upstream ran NGPUS=2 on
+  # gpu-80-spot, 1 node, and NGPUS=4/8 on gpu-80-ondemand, 2/4 nodes x 2 GPUs.)
+  # NGPUS=8 -> N_COMPUTE=8 compute ranks, so the walker count must be a
+  # multiple of 8 (a 4-walker store cannot resume on it: clone it to 8 or 16
+  # walkers with scripts/fstat_proposal/rescale_store_walkers.py and launch
+  # the clone with NWALKERS=8) -- OR keep the 4-walker store and add
+  # GF_GPU_ROUTING=1 (2026-10-15): 4 walker blocks x R=2 replicas.
+  _GPU_TYPE=${GPU_TYPE:-nvidia_h200}
   case "${NGPUS}" in
-    2) _NGPU_PART=gpu-80-spot; _NODES=1; _GRES=gpu:2 ;;
-    # NGPUS=4 -> ON-DEMAND (user ruling 2026-09-18). The 4-GPU shape is
-    # 2 nodes x 2 GPUs, and on spot a preemption of EITHER node kills the
-    # whole MPI world -- twice the exposure of the 1-node flow for the
-    # same work. NGPUS=2 stays on spot: it is a single node and the
-    # midit-checkpoint path recovers it cheaply.
-    4) _NGPU_PART=${PARTITION:-gpu-80-ondemand}; _NODES=2; _GRES=gpu:2 ;;
-    # NGPUS=8 (2026-10-14, timing tests): 4 nodes x 2 GPUs on the same
-    # on-demand partition -> N_COMPUTE=8 compute ranks, so the walker
-    # count must be a multiple of 8 (a 4-walker store cannot resume on it:
-    # clone it to 8 or 16 walkers with scripts/fstat_proposal/
-    # rescale_store_walkers.py and launch the clone with NWALKERS=8) --
-    # OR keep the 4-walker store and add GF_GPU_ROUTING=1 (2026-10-15): 4
-    # walker blocks x R=2 replicas, each walker split over two GPUs.
-    8) _NGPU_PART=${PARTITION:-gpu-80-ondemand}; _NODES=4; _GRES=gpu:2 ;;
+    2|4|8) _NGPU_PART=${PARTITION:-batch_gpu}; _NODES=1; _GRES=gpu:${_GPU_TYPE}:${NGPUS} ;;
     *) echo "[SUBMIT] NGPUS=${NGPUS} unsupported (2, 4 or 8)."; exit 2 ;;
   esac
+  _ACCOUNT=${ACCOUNT:-taylor_group_acc}
+  # Memory: 256G per GPU by default (~1/8 of hgx03's 2.2 TB per GPU); the node
+  # is shared, so the upstream --mem=0 (whole node) is not used.
+  ##NEEDS REVIEW: 256G/GPU is a share-of-node choice, not a measured peak; check
+  ## the job's MaxRSS (sacct) on the first runs and adjust the default or set MEM=.
+  _MEM=${MEM:-$(( NGPUS * 256 ))G}
   # NODES=<n> spreads the NGPUS GPUs over n nodes (gres = NGPUS/n per node).
   # One-walker replica gates (2026-09-16 ruling: test ACROSS nodes):
   # NGPUS=2 NODES=2 -> 2 nodes x gpu:1, one replica per node;
@@ -204,7 +209,7 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
     if [ "${NODES}" -lt 1 ] || [ $(( NGPUS % NODES )) -ne 0 ]; then
       echo "[SUBMIT] NODES=${NODES} must be >= 1 and divide NGPUS=${NGPUS}."; exit 2
     fi
-    _NODES=${NODES}; _GRES=gpu:$(( NGPUS / NODES ))
+    _NODES=${NODES}; _GRES=gpu:${_GPU_TYPE}:$(( NGPUS / NODES ))
   fi
   if [ "${_NODES}" -gt 1 ]; then
     GF_LEGACY_RANK_LAYOUT=0    # the legacy single-compute-rank layout cannot span nodes
@@ -259,7 +264,7 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
     fi
     _gf_gpus_trap "${_NW_PER}" "${_k}" "${_NW_SUBMIT}" "${N_COMPUTE}" || exit 2
   fi
-  echo "[SUBMIT] NGPUS=${NGPUS} -> sbatch --partition=${_NGPU_PART} --gres=${_GRES} --nodes=${_NODES} --ntasks=${NTASKS} (N_COMPUTE=${N_COMPUTE} compute ranks + 1 saver + GF_MONITOR_RANK=${GF_MONITOR_RANK} monitor)"
+  echo "[SUBMIT] NGPUS=${NGPUS} -> sbatch --partition=${_NGPU_PART} --account=${_ACCOUNT} --gres=${_GRES} --nodes=${_NODES} --mem=${_MEM} --ntasks=${NTASKS} (N_COMPUTE=${N_COMPUTE} compute ranks + 1 saver + GF_MONITOR_RANK=${GF_MONITOR_RANK} monitor)"
   _DIST_FLAG=""
   if [ "${_NODES}" -gt 1 ]; then
     _DIST_FLAG="--distribution=cyclic"
@@ -273,16 +278,34 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
     _CPT=$(( 2 + ${EMRI_TRAJ_WORKERS:-8} ))
   fi
   echo "[SUBMIT] --cpus-per-task=${_CPT} (EMRI_LIKELIHOOD=${EMRI_LIKELIHOOD:-direct}, EMRI_TRAJ_WORKERS=${EMRI_TRAJ_WORKERS:-8})"
-  exec sbatch --partition="${_NGPU_PART}" --gres="${_GRES}" --nodes="${_NODES}" \
+  exec sbatch --partition="${_NGPU_PART}" --account="${_ACCOUNT}" --gres="${_GRES}" \
+       --nodes="${_NODES}" --mem="${_MEM}" \
        --ntasks="${NTASKS}" --cpus-per-task="${_CPT}" ${_DIST_FLAG} \
        --export=ALL,NGPUS="${NGPUS}",GPUS_PER_RANK="${GPUS_PER_RANK}",RANKS_PER_GPU="${RANKS_PER_GPU}",GF_LEGACY_RANK_LAYOUT="${GF_LEGACY_RANK_LAYOUT}",GF_MONITOR_RANK="${GF_MONITOR_RANK}"${_ROUTING_EXPORT} \
        "$0" "$@"
 fi
 
-# ---- environment (fill in your activation) ---------------------------------
-# module load FILLME_cuda_module
-source /shared/home/mlkatz1/envs/gf_env/bin/activate
-cd /shared/home/mlkatz1/lisa-analysis-tools
+# ---- environment (ACCRE: the batch equivalent of the `setup-erebor` alias) --
+# Leave any python venv, load CUDA 12.9 (BEFORE conda activate: the env's
+# activate.d hook reads CUDA_HOME), then activate the erebor conda env.
+# `module` is Lmod's exported shell function, so it reaches the job through
+# sbatch --export=ALL. nounset is relaxed around Lmod/conda: their activation
+# scripts reference unset variables, which `set -u` would turn into an exit.
+set +u
+deactivate 2>/dev/null || true
+module purge >/dev/null 2>&1 || true   # the sticky StdEnv/gcc/openmpi modules stay loaded
+module load cuda/12.9
+source /data/taylor_group/alexander_criswell/misc_software/miniconda3/etc/profile.d/conda.sh
+conda activate "${GF_CONDA_ENV:-erebor-env-2}"
+set -u
+# Run from a FIXED LAT checkout (overridable with LAT_ROOT): every relative path
+# below (the driver, packaged data files, the preflights' `from tests import ...`)
+# resolves inside it.
+cd "${LAT_ROOT:-/data/taylor_group/alexander_criswell/LISA/software/global-fit/LISAanalysistools}"
+if [ ! -f scripts/fstat_proposal/run_combined_staged.py ]; then
+  echo "[ENV] REFUSING: ${PWD} is not a LAT checkout (set LAT_ROOT)."; exit 2
+fi
+echo "[ENV] conda env ${CONDA_DEFAULT_ENV:-?} | python $(command -v python) | nvcc $(command -v nvcc) | LAT ${PWD}"
 
 # FRESH RUN (2026-08-15, user ruling: "we want to totally restart. This is a
 # fresh run now."). A NEW store dir so the previous run's h5/logs/fstat cache
@@ -291,7 +314,7 @@ cd /shared/home/mlkatz1/lisa-analysis-tools
 # unchanged -- they take the DIRECTORY as their argument.
 # env-overridable (2026-09-16) so a COPY of a live run's folder can be continued
 # under new code/layout without touching the original (STORE_DIR=<copy> ...).
-STORE_DIR=${STORE_DIR:-/shared/data/global_fit_output/gf_prod_18mo_flagship/}
+STORE_DIR=${STORE_DIR:-/data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf_prod_18mo_flagship/}
 
 # ---- GPU telemetry ---------------------------------------------------------
 # Background nvidia-smi sampler: one CSV row per GPU into the run store
@@ -336,7 +359,7 @@ GPU_PROC_PID=$!
 # rather than an EXIT trap it survives a spot preemption (SIGKILL runs no
 # traps). Also note slurm stdout only FLUSHES at job end, so the mirror is
 # the only way to see these lines while the job is still running.
-SLURM_LOG=/shared/data/global_fit_output/gf18mo_flagship_${SLURM_JOB_ID:-manual}.log
+SLURM_LOG=/data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf18mo_flagship_${SLURM_JOB_ID:-manual}.log
 LOG_MIRROR_PID=""
 if [ -n "${SLURM_JOB_ID:-}" ]; then
   ( while true; do
@@ -383,14 +406,16 @@ export VERBOSE=1
 export PROGRESS=0
 
 # ---- run plumbing ----------------------------------------------------------
-export MOJITO_DATA_PATH=/shared/data/mojito_cache
+# ACCRE: the shared Mojito Light v1.0.1 copy (the level holding catalogues/ and
+# data/); overridable per launch.
+export MOJITO_DATA_PATH=${MOJITO_DATA_PATH:-/data/taylor_group/lisa_common_datasets/mojito_light_v1_0_1}
 # The SAME directory, named the way the monitor page asks for it: the level
 # holding catalogues/ and data/ (user ruling 2026-09-26). The page needed two
 # knobs for this one path and the second was never exported here, so a page
 # built on the cluster fell through to the laptop default and silently lost
 # the residual-spectrum and data/template/residual panels. Required by
 # GF_MONITOR_AFTER_SAVE=1; harmless otherwise -- the sampler never reads it.
-export MOJITO_INFO_PATH=/shared/data/mojito_cache
+export MOJITO_INFO_PATH=${MOJITO_INFO_PATH:-${MOJITO_DATA_PATH}}
 # ---- MID-RUN MONITOR (user request 2026-09-27) -----------------------------
 # The saver rank (walkers=[0,0), no sampling work) builds the page and the
 # snapshot tar in the quiet gap after a save, so the artifact tracks the run
@@ -441,10 +466,11 @@ export GF_MONITOR_TIMEOUT=1800
 # inherits it; the CLI twin is python -m lisatools.globalfit.monitor --add-info.
 # The default is THIS RUN'S PARENT (runs.py); GF_MONITOR_ADD_INFO=none on the
 # launch line drops it. Not a run knob: the sampler never reads it.
-export GF_MONITOR_ADD_INFO=${GF_MONITOR_ADD_INFO:-/shared/data/global_fit_output/gf_prod_12mo_flagship}
+export GF_MONITOR_ADD_INFO=${GF_MONITOR_ADD_INFO:-/data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf_prod_12mo_flagship}
 
 export USE_GPU=1
-export GPU_BACKEND=cuda13x
+# ACCRE: erebor-env-2 builds the CUDA 12.x backends only (CUDA 12.9 module).
+export GPU_BACKEND=${GPU_BACKEND:-cuda12x}
 # GPU list follows what slurm actually granted (self-dispatch block above);
 # NGPUS is the pre-submit intent, SLURM_GPUS_ON_NODE the in-job truth.
 # NOTE GB_N_SUBBANDS below is PER GPU, so total sub-band residency scales
@@ -4112,7 +4138,7 @@ export GB_WARM_START_COMPONENTS=${GB_WARM_START_COMPONENTS-${STORE_DIR}/warmstar
 # another store would be the exact "warm start and noise pin from different
 # folders" split the ruling forbids. A store that cannot be resolved means
 # no pin, which means the noise stages run -- loudly, see below.
-export GF_SEED_STORE=${GF_SEED_STORE:-/shared/data/global_fit_output/gf_prod_12mo_flagship/gf_prod_12mo_testing.h5}
+export GF_SEED_STORE=${GF_SEED_STORE:-/data/taylor_group/alexander_criswell/LISA/global_fit_tests/gf_prod_12mo_flagship/gf_prod_12mo_testing.h5}
 if [ ! -f "${GF_SEED_STORE}" ]; then
   _seed_dir="${GF_SEED_STORE}"
   [ -f "${_seed_dir}" ] || [ -d "${_seed_dir}" ] || _seed_dir=$(dirname "${GF_SEED_STORE}")
@@ -4130,7 +4156,7 @@ if [ ! -f "${GF_SEED_STORE}" ]; then
   else
     echo "[V9-SEED] GF_SEED_STORE does not exist: ${GF_SEED_STORE}"
     echo "[V9-SEED] Candidate 12mo run directories on this filesystem:"
-    find /shared/data/global_fit_output -maxdepth 1 -type d -name 'gf_prod_12mo*' \
+    find /data/taylor_group/alexander_criswell/LISA/global_fit_tests -maxdepth 1 -type d -name 'gf_prod_12mo*' \
       2>/dev/null | sort | sed 's/^/[V9-SEED]   /'
     echo "[V9-SEED] Re-launch with GF_SEED_STORE=<one of those>/<store>.h5 to"
     echo "[V9-SEED] pin the noise; otherwise the noise stages will fit it."

@@ -181,6 +181,9 @@ class DriftTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+@unittest.skip("ACCRE fork (accre-global-fit): the 9mo is re-parented onto the flagship 6mo "
+               "with ACCRE paths/partitions, so it no longer mirrors upstream's production "
+               "scripts/fstat_proposal/submit_gf_9mo_v9.sh")
 class NineMonthIdentityTest(unittest.TestCase):
     """``scripts/flagship/submit_gf_9mo.sh`` == the launched 9mo v9 launcher in
     every line bash executes (user ruling 2026-10-11: "byte-identical or
@@ -445,42 +448,46 @@ class PerRunValuesTest(unittest.TestCase):
                 self.assertEqual(e["BASE_FILE_NAME"], f"gf_prod_{name}")
                 self.assertIn(f"\nSTORE_DIR=${{STORE_DIR:-{run.store_dir}}}\n", t)
                 self.assertIn(f"#SBATCH --job-name={run.resolved_job_name} ", t)
-                self.assertIn(f"#SBATCH --output=/shared/data/global_fit_output/"
+                self.assertIn(f"#SBATCH --output={fr.OUTPUT_ROOT}/"
                               f"{run.resolved_log_stem}_%j.log", t)
-                self.assertIn(f"\nSLURM_LOG=/shared/data/global_fit_output/"
+                self.assertIn(f"\nSLURM_LOG={fr.OUTPUT_ROOT}/"
                               f"{run.resolved_log_stem}_${{SLURM_JOB_ID:-manual}}.log\n", t)
                 self.assertTrue(run.store_dir.endswith("/"))
                 stores.add(run.store_dir)
                 jobs.add(run.resolved_job_name)
-                if name != "9mo":
-                    self.assertIn(f"gf_prod_{name}_{fr.SERIES}/", run.store_dir)
-                    self.assertNotIn("_v9", t.split("set -euo pipefail")[1].split("# ----")[0])
+                # ACCRE fork: every run, the 9mo included, is a flagship-named run
+                self.assertIn(f"gf_prod_{name}_{fr.SERIES}/", run.store_dir)
+                self.assertNotIn("_v9", t.split("set -euo pipefail")[1].split("# ----")[0])
         self.assertEqual(len(stores), len(ORDER), "two runs share a store")
         self.assertEqual(len(jobs), len(ORDER), "two runs share a job name")
-        # the 9mo keeps the LIVE run's names; the new runs never touch a live store
-        self.assertEqual(fr.RUNS["9mo"].store_dir, "/shared/data/global_fit_output/gf_prod_9mo_v9/")
+        # ACCRE fork: the 9mo uses the flagship names; no run touches upstream's live stores
+        self.assertEqual(fr.RUNS["9mo"].store_dir, f"{fr.OUTPUT_ROOT}/gf_prod_9mo_flagship/")
         for name in ORDER:
-            if name != "9mo":
-                for live in ("gf_prod_9mo_v9/", "gf_prod_6mo_v9_4gpu/", "gf_prod_3mo_v9"):
-                    self.assertNotIn(live, fr.RUNS[name].store_dir)
+            for live in ("gf_prod_9mo_v9", "gf_prod_6mo_v9_4gpu/", "gf_prod_3mo_v9"):
+                self.assertNotIn(live, fr.RUNS[name].store_dir)
 
     def test_ngpus_defaults_to_four_everywhere(self):
         d = _Dispatch()
         try:
             for name in ORDER:
                 with self.subTest(run=name):
+                    # ACCRE fork: every NGPUS shape is ONE batch_gpu node, H200 by type
                     lines = d.run(_path(name), {})
-                    self.assertIn("--nodes=2", lines)
-                    self.assertIn("--gres=gpu:2", lines)
+                    self.assertIn("--nodes=1", lines)
+                    self.assertIn("--gres=gpu:nvidia_h200:4", lines)
                     self.assertIn("--ntasks=6", lines)      # 4 compute + saver + monitor
-                    self.assertIn("--partition=gpu-80-ondemand", lines)
-                    self.assertIn("--distribution=cyclic", lines)
+                    self.assertIn("--partition=batch_gpu", lines)
+                    self.assertIn("--account=taylor_group_acc", lines)
+                    self.assertIn("--mem=1024G", lines)     # 256G per GPU
+                    self.assertNotIn("--distribution=cyclic", lines)   # single node
                     self.assertIn("--cpus-per-task=10", lines)   # 2 + EMRI_TRAJ_WORKERS 8
                     self.assertTrue(any("NGPUS=4" in l for l in lines if l.startswith("--export=")))
                     two = d.run(_path(name), {"NGPUS": "2"})
                     self.assertIn("--nodes=1", two)
                     self.assertIn("--ntasks=4", two)
-                    self.assertIn("--partition=gpu-80-spot", two)
+                    self.assertIn("--gres=gpu:nvidia_h200:2", two)
+                    self.assertIn("--mem=512G", two)
+                    self.assertIn("--partition=batch_gpu", two)
         finally:
             d.tmp.cleanup()
 
@@ -497,11 +504,11 @@ class ParentChainTest(unittest.TestCase):
         self.assertEqual(ORDER, ("3mo", "6mo", "9mo", "12mo", "18mo", "24mo"))
         self.assertEqual(fr.RUNS["3mo"].parent, None)
         self.assertEqual(fr.RUNS["6mo"].parent, "3mo")
-        self.assertIsInstance(fr.RUNS["9mo"].parent, fr.Parent)   # the LIVE 6mo v9 store
-        self.assertIsInstance(fr.RUNS["12mo"].parent, fr.Parent)  # a COPY of the 9mo folder
-        self.assertEqual(fr.RUNS["12mo"].parent.store_dirname, "gf_prod_9mo_v9_copy")
-        self.assertEqual(fr.RUNS["12mo"].parent.mbhb_ids, fr.RUNS["9mo"].mbhb_ids)
-        self.assertEqual(fr.RUNS["12mo"].parent.days, fr.RUNS["9mo"].days)
+        # ACCRE fork: an all-flagship chain (upstream: Parent objects for its live stores)
+        self.assertEqual(fr.RUNS["9mo"].parent, "6mo")
+        self.assertEqual(fr.RUNS["12mo"].parent, "9mo")
+        self.assertEqual(fr.RUNS["12mo"].resolved_parent().mbhb_ids, fr.RUNS["9mo"].mbhb_ids)
+        self.assertEqual(fr.RUNS["12mo"].resolved_parent().days, fr.RUNS["9mo"].days)
         self.assertEqual(fr.RUNS["18mo"].parent, "12mo")
         self.assertEqual(fr.RUNS["24mo"].parent, "18mo")
 
@@ -532,7 +539,7 @@ class ParentChainTest(unittest.TestCase):
                 self.assertEqual(e["STAGE_SKIP_SOURCE_SEARCH"], "0")
                 # the parent run overlaid on this run's monitor page (2026-10-12)
                 self.assertEqual(e["GF_MONITOR_ADD_INFO"],
-                                 f"/shared/data/global_fit_output/{p.store_dirname}")
+                                 f"{fr.OUTPUT_ROOT}/{p.store_dirname}")
                 self.assertNotIn("PSD_START_PARAMS", e)           # the pin comes from the store
                 self.assertNotIn("STAGE_FORCE_NOISE_SEARCH", e)
                 self.assertNotIn("GB_SEARCH_1_NOISE_MODE", e)
@@ -544,20 +551,20 @@ class ParentChainTest(unittest.TestCase):
                                      fr.RUNS[run.parent].store_dir
                                      + self.ex[run.parent]["BASE_FILE_NAME"] + "_testing.h5")
 
-    def test_the_9mo_parent_is_the_live_6mo_store_and_the_6mo_parent_is_the_flagship_3mo(self):
+    def test_the_parents_are_the_flagship_stores(self):
+        # ACCRE fork: 6mo, 9mo and 12mo read the previous FLAGSHIP store
+        root = fr.OUTPUT_ROOT
         self.assertEqual(self.ex["9mo"]["GF_SEED_STORE"],
-                         "/shared/data/global_fit_output/gf_prod_6mo_v9_4gpu/gf_prod_6mo_testing.h5")
+                         f"{root}/gf_prod_6mo_flagship/gf_prod_6mo_testing.h5")
         self.assertEqual(self.ex["9mo"]["MBH_SOURCE_WARM_START_IDS"], "2,5,16,18")
         self.assertEqual(self.ex["6mo"]["GF_SEED_STORE"],
-                         "/shared/data/global_fit_output/gf_prod_3mo_flagship/gf_prod_3mo_testing.h5")
+                         f"{root}/gf_prod_3mo_flagship/gf_prod_3mo_testing.h5")
         self.assertEqual(self.ex["6mo"]["MBH_SOURCE_WARM_START_IDS"], "18")
-        # the 12mo reads a COPY of the 9mo folder, never the live store (Mike 2026-10-13)
         self.assertEqual(self.ex["12mo"]["GF_SEED_STORE"],
-                         "/shared/data/global_fit_output/gf_prod_9mo_v9_copy/gf_prod_9mo_testing.h5")
-        self.assertEqual(self.ex["12mo"]["GF_MONITOR_ADD_INFO"],
-                         "/shared/data/global_fit_output/gf_prod_9mo_v9_copy")
+                         f"{root}/gf_prod_9mo_flagship/gf_prod_9mo_testing.h5")
+        self.assertEqual(self.ex["12mo"]["GF_MONITOR_ADD_INFO"], f"{root}/gf_prod_9mo_flagship")
         self.assertEqual(self.ex["12mo"]["MBH_SOURCE_WARM_START_IDS"], self.ex["9mo"]["MBHB_IDS"])
-        self.assertNotIn("gf_prod_9mo_v9/", _text("12mo").split("set -euo pipefail")[1])
+        self.assertNotIn("gf_prod_9mo_v9", _text("12mo").split("set -euo pipefail")[1])
 
 
 # ---------------------------------------------------------------------------
