@@ -276,11 +276,11 @@ class RefereeOrbitSourceTest(unittest.TestCase):
 
     def _tree(self, d, gb=False, combined=False):
         if gb:
-            p = os.path.join(d, "data", "GB", "L1")
+            p = os.path.join(d, "data", "GB", "L1_0p4Hz")   # default DATA_SAMPLE_RATE folder
             os.makedirs(p, exist_ok=True)
             open(os.path.join(p, "GB_test_source0_0.h5"), "wb").close()
         if combined:
-            p = os.path.join(d, "data", "COMBINED", "L1")
+            p = os.path.join(d, "data", "COMBINED", "L1_0p4Hz")
             os.makedirs(p, exist_ok=True)
             open(os.path.join(p, "mojito_light_x.h5"), "wb").close()
 
@@ -295,7 +295,7 @@ class RefereeOrbitSourceTest(unittest.TestCase):
             self._tree(d, gb=True, combined=True)
             with mock.patch.dict(os.environ, {"MOJITO_DATA_PATH": d}):
                 got = _orbit_source_file()
-            self.assertIn(os.path.join("GB", "L1"), got)
+            self.assertIn(os.path.join("GB", "L1_0p4Hz"), got)
 
     def test_combined_fallback(self):
         import tempfile
@@ -308,7 +308,7 @@ class RefereeOrbitSourceTest(unittest.TestCase):
             self._tree(d, gb=False, combined=True)
             with mock.patch.dict(os.environ, {"MOJITO_DATA_PATH": d}):
                 got = _orbit_source_file()
-            self.assertIn(os.path.join("COMBINED", "L1"), got)
+            self.assertIn(os.path.join("COMBINED", "L1_0p4Hz"), got)
 
     def test_neither_is_a_loud_error(self):
         import tempfile

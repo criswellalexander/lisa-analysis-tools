@@ -944,6 +944,13 @@ class AccreMpiLaunchTest(unittest.TestCase):
                 for l in lines:
                     self.assertNotRegex(l, r"-ppn|I_MPI_|^\s*mpiexec ")
 
+    def test_every_launcher_defaults_the_data_sample_rate(self):
+        for name in ORDER:
+            with self.subTest(run=name):
+                lines = executable_lines(_text(name))
+                self.assertIn("export DATA_SAMPLE_RATE=${DATA_SAMPLE_RATE:-0p4Hz}", lines)
+                self.assertEqual(_exports(_path(name))["DATA_SAMPLE_RATE"], "0p4Hz")
+
     def test_single_node_command_line(self):
         r = self._gf_mpiexec({"SLURM_NNODES": "1", "SLURM_NTASKS": "6",
                               "SLURM_CPUS_PER_TASK": "10"})
@@ -1014,6 +1021,8 @@ class HereModeTest(unittest.TestCase):
                if not k.startswith("SLURM_") and k not in _DISPATCH_ENV_KEYS
                and k != "CUDA_VISIBLE_DEVICES"}
         env["PATH"] = self.d.tmp.name + os.pathsep + env.get("PATH", "")
+        # a cluster shell's OMP_NUM_THREADS=1 must not shrink the core count
+        env.setdefault("OMP_NUM_THREADS", "1")
         env.update(overrides)
         return subprocess.run([*prefix, "bash", _path("3mo"), "--here", "--plan"], env=env,
                               capture_output=True, text=True, timeout=60)

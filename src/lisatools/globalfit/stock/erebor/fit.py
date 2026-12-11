@@ -686,7 +686,7 @@ class EreborFit(StockGlobalFit):
                 raise FileNotFoundError(
                     "psd_from_noise_file=True but no mojito NOISE brick was "
                     "found: set general.noise_file / NOISE_FILE or add "
-                    "data/INSTRUMENT/L1/NOISE_* under "
+                    "data/INSTRUMENT/<sub>/NOISE_* (DATA_SAMPLE_RATE folder) under "
                     f"{gs.mojito_data_path!r}."
                 )
             return None

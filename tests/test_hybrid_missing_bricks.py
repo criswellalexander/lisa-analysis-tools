@@ -88,13 +88,13 @@ def _make_fake_mojito(tmp, sobhb_ids=(0, 1), sobhb_bricks=(0,),
     os.makedirs(cat_dir, exist_ok=True)
     n = max(sobhb_ids) + 1
     with h5py.File(os.path.join(
-            cat_dir, "sobhb_cat_mojito_lite_processed_MT.hdf5"), "w") as f:
+            cat_dir, "sobhb_cat_mojito_lite_processed.hdf5"), "w") as f:   # mojito_light_v1_0_1 name
         g = f.create_group("Binaries")
         for key, base in SOBHB_KEYS.items():
             g.create_dataset(
                 key, data=base * (1.0 + 0.01 * np.arange(n))
             )
-    d = os.path.join(tmp, "data", "SOBHB", "L1")
+    d = os.path.join(tmp, "data", "SOBHB", "L1_0p4Hz")   # default DATA_SAMPLE_RATE folder
     os.makedirs(d, exist_ok=True)
     for sid in sobhb_bricks:
         open(os.path.join(d, f"SOBHB_test_source{sid}_0.h5"), "wb").close()
@@ -103,7 +103,7 @@ def _make_fake_mojito(tmp, sobhb_ids=(0, 1), sobhb_bricks=(0,),
                 cat_dir, "vgb_cat_mojito_lite_processed.hdf5"), "w") as f:
             g = f.create_group("Binaries")
             g.create_dataset("Frequency", data=np.array([1e-3]))
-        dv = os.path.join(tmp, "data", "VGB", "L1")
+        dv = os.path.join(tmp, "data", "VGB", "L1_0p4Hz")
         os.makedirs(dv, exist_ok=True)
         if vgb_brick:
             open(os.path.join(dv, "VGB_test_source0_0.h5"), "wb").close()
@@ -411,7 +411,7 @@ class CombinedStreamTest(unittest.TestCase):
 
     def test_processor_combined_reads_stream_not_bricks(self):
         _make_fake_mojito(self.tmp, sobhb_ids=(0, 1), sobhb_bricks=(0,))
-        d = os.path.join(self.tmp, "data", "COMBINED", "L1")
+        d = os.path.join(self.tmp, "data", "COMBINED", "L1_0p4Hz")
         os.makedirs(d, exist_ok=True)
         open(os.path.join(d, "mojito_light_test_L1_0_0.h5"), "wb").close()
         # SOBHB brick id 1 does NOT exist -- under COMBINED that must not

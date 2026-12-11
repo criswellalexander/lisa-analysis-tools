@@ -1081,7 +1081,8 @@ class AllSourcesGlobalFit(EreborFit):
             raise FileNotFoundError(
                 "unequal_arm=1 but no mojito NOISE brick was found: set "
                 "general.noise_file / NOISE_FILE or add "
-                f"data/INSTRUMENT/L1/NOISE_* under {gs.mojito_data_path!r}."
+                f"data/INSTRUMENT/<sub>/NOISE_* (DATA_SAMPLE_RATE folder) under "
+                f"{gs.mojito_data_path!r}."
             )
         with h5py.File(noise_file, "r") as fh:
             if "ltts" not in fh:

@@ -99,8 +99,9 @@ def _orbit_source_file() -> str:
     ``MOJITO_DATA_PATH`` (the env every submit script exports --
     ``/shared/data/mojito_cache`` on the 9mo / 12mo launchers; default the
     local dev cache ``~/.mojito_cache/brickmarket/mojito_light_v1_0_0``) ->
-    the GB brick ``data/GB/L1``, else the COMBINED stream file
-    ``data/COMBINED/L1``. The 6mo campaign's launch died here on a
+    the GB brick ``data/GB/<sub>``, else the COMBINED stream file
+    ``data/COMBINED/<sub>``, ``<sub>`` per ``DATA_SAMPLE_RATE`` (ACCRE fork;
+    :func:`~lisatools.globalfit.preprocessing.l1_folder`). The 6mo campaign's launch died here on a
     hardcoded laptop dev-cache path (2026-09-14).
 
     Returns:
@@ -112,6 +113,7 @@ def _orbit_source_file() -> str:
     from lisatools.globalfit.preprocessing import (
         find_combined_file,
         find_file,
+        l1_folder,
     )
 
     root = os.environ.get(
@@ -120,12 +122,12 @@ def _orbit_source_file() -> str:
             "~/.mojito_cache/brickmarket/mojito_light_v1_0_0"),
     )
     tried = []
-    gb = os.path.join(root, "data", "GB", "L1")
+    gb = l1_folder(os.path.join(root, "data"), "GB")
     try:
         return find_file(gb, "GB", 0)
     except FileNotFoundError:
         tried.append(gb)
-    comb = os.path.join(root, "data", "COMBINED", "L1")
+    comb = l1_folder(os.path.join(root, "data"), "COMBINED")
     try:
         return find_combined_file(comb)
     except (FileNotFoundError, ValueError):

@@ -17,6 +17,19 @@ this README describes upstream's design, which is otherwise unchanged):
   `/data/taylor_group/alexander_criswell/LISA/global_fit_tests`.
   `MOJITO_DATA_PATH` and `MOJITO_INFO_PATH` default to
   `/data/taylor_group/lisa_common_datasets/mojito_light_v1_0_1`.
+* **Data cadence (`DATA_SAMPLE_RATE`).** This selects which Mojito files are
+  read (`lisatools.globalfit.preprocessing.l1_folder`):
+  - `0p4Hz` (the default) is the 2.5 s product, from `data/<TYPE>/L1_0p4Hz/`
+    for every type.
+  - `4Hz` is the 0.25 s product, from:
+    - `data/<TYPE>/L1/` for most types;
+    - `data/COMBINED/` for COMBINED;
+    - `data/INSTRUMENT/L1/extprec/` for the noise file.
+
+  `4Hz` only switches the files. Nothing is downsampled, and the run's
+  settings (WDM grid, EMRI lookup table `DT2p5`) are tuned for 2.5 s, so `4Hz`
+  is untested end to end and the launcher warns about it. Any other value is
+  refused. There's no fallback to upstream's plain `L1/` layout.
 * **Chain.** It's all-flagship: 3mo -> 6mo -> 9mo -> 12mo -> 18mo -> 24mo, each a
   `gf_prod_<run>_flagship` store. The 9mo no longer mirrors upstream's live v9
   run, so `NineMonthIdentityTest` is skipped.
@@ -87,6 +100,7 @@ Overrides on the launch line (none needs a rebuild):
 | `LAT_ROOT` | the fixed clone above |
 | `GPU_BACKEND` | `cuda12x` |
 | `MOJITO_DATA_PATH` / `MOJITO_INFO_PATH` | the Mojito path above |
+| `DATA_SAMPLE_RATE` | `0p4Hz` (or `4Hz`; see Data cadence) |
 
 ```
 NGPUS=2 ./scripts/flagship/submit_gf_3mo.sh   # 1 node x 2 H200, 4 ranks

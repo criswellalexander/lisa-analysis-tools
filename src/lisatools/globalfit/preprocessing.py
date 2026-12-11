@@ -27,13 +27,20 @@ processor in the stock fits:
   fits; the first and the last share their names with different objects of
   that module.
 
-Mojito L1 layout read here (``L1_folder``)::
+Mojito L1 layout read here (``L1_folder``), with ``<sub>`` picked by env
+``DATA_SAMPLE_RATE`` through :func:`l1_folder` (ACCRE fork; upstream read a
+plain ``L1``)::
 
-    <L1_folder>/data/COMBINED/L1/<one>.h5        pre-summed stream (MOJITO_COMBINED_FILE)
-    <L1_folder>/data/INSTRUMENT/L1/NOISE_..._source0_....h5
-    <L1_folder>/data/GALFOR/L1/<one>.h5          foreground stream (MOJITO_GALFOR_FILE)
-    <L1_folder>/data/<TYPE>/L1/<TYPE>_..._source<id>_....h5   per-class bricks
-    <L1_folder>/catalogues/<catalogue>.hdf5     group "Binaries" (see L1DataLoader.catalogues_map)
+    <L1_folder>/data/COMBINED/<sub>/<one>.h5        pre-summed stream (MOJITO_COMBINED_FILE)
+    <L1_folder>/data/INSTRUMENT/<sub>/NOISE_..._source0_....h5
+    <L1_folder>/data/GALFOR/<sub>/<one>.h5          foreground stream (MOJITO_GALFOR_FILE)
+    <L1_folder>/data/<TYPE>/<sub>/<TYPE>_..._source<id>_....h5   per-class bricks
+    <L1_folder>/catalogues/<catalogue>.hdf5        group "Binaries" (see L1DataLoader.catalogues_map)
+
+    DATA_SAMPLE_RATE=0p4Hz (default, 2.5 s):  <sub> = L1_0p4Hz for every type
+    DATA_SAMPLE_RATE=4Hz   (0.25 s):          <sub> = L1, except COMBINED -> the
+                                              type folder itself and INSTRUMENT
+                                              -> L1/extprec
 
 Each brick's ``tdis.xyz_doppler`` (dimensionless TDI X, Y, Z) and
 ``tdis.time_sampling`` (times in s) are read; the orbits come from the first
@@ -91,6 +98,76 @@ if not logger.handlers:
 #: classes' catalogues" (see ``load_data``). Listing it with ``NOISE`` is an
 #: error -- the noise is already in it.
 ALLOWED_SOURCES = ["NOISE", "COMBINED", "GALFOR", "GB", "VGB", "MBHB", "EMRI", "SOBHB"]
+
+#: ACCRE fork: Mojito L1 subfolder per ``DATA_SAMPLE_RATE``, as laid out in the
+#: mojito_light_v1_0_1 release: ``rate -> ({type folder: subfolder}, default
+#: subfolder)``. The 2.5 s (0.4 Hz) product sits in ``<TYPE>/L1_0p4Hz`` for every
+#: type; the 0.25 s (4 Hz) one in ``<TYPE>/L1``, except the combined stream
+#: (directly in ``COMBINED/``) and the noise brick (``INSTRUMENT/L1/extprec``).
+L1_SUBFOLDERS = {
+    "0p4Hz": ({}, "L1_0p4Hz"),
+    "4Hz": ({"COMBINED": "", "INSTRUMENT": os.path.join("L1", "extprec")}, "L1"),
+}
+
+
+def data_sample_rate(environ=None):
+    '''
+
+    The Mojito cadence to read, from env ``DATA_SAMPLE_RATE`` (ACCRE fork).
+
+    Arguments
+    ------------------------------
+    environ : Mapping[str, str] or None
+    	Environment to read; None reads :data:`os.environ`. (Default: None)
+
+    Returns
+    ------------------------------
+    rate : str
+    	``"0p4Hz"`` (2.5 s product, the default when unset or empty) or ``"4Hz"``
+    	(0.25 s product). Any other value raises ``ValueError``.
+
+    '''
+    env = os.environ if environ is None else environ
+    rate = (env.get("DATA_SAMPLE_RATE", "") or "0p4Hz").strip()
+    if rate not in L1_SUBFOLDERS:
+        raise ValueError(
+            f"DATA_SAMPLE_RATE={rate!r} is not one of {sorted(L1_SUBFOLDERS)}."
+        )
+    return rate
+
+
+def l1_folder(data_dir, folder_type, rate=None):
+    '''
+
+    The folder holding one type's Mojito L1 bricks at the chosen cadence.
+
+    Strict: no fallback to another cadence's folder, so a missing folder
+    surfaces as the caller's FileNotFoundError rather than as data read at the
+    wrong sample rate.
+
+    Arguments
+    ------------------------------
+    data_dir : str
+    	The release's ``data`` directory (``<mojito_data_path>/data``).
+    folder_type : str
+    	Type folder name: ``"COMBINED"``, ``"INSTRUMENT"`` (the NOISE brick),
+    	``"GALFOR"``, ``"GB"``, ``"VGB"``, ``"MBHB"``, ``"EMRI"`` or ``"SOBHB"``.
+    rate : str or None
+    	``"0p4Hz"`` or ``"4Hz"``; None reads env ``DATA_SAMPLE_RATE`` via
+    	:func:`data_sample_rate`. (Default: None)
+
+    Returns
+    ------------------------------
+    folder : str
+    	Path of the folder, e.g. ``<data_dir>/GB/L1_0p4Hz``.
+
+    '''
+    rate = data_sample_rate() if rate is None else rate
+    if rate not in L1_SUBFOLDERS:
+        raise ValueError(f"rate={rate!r} is not one of {sorted(L1_SUBFOLDERS)}.")
+    overrides, default = L1_SUBFOLDERS[rate]
+    sub = overrides.get(folder_type, default)
+    return os.path.join(data_dir, folder_type, sub) if sub else os.path.join(data_dir, folder_type)
 
 
 def find_file(folder: str, source_type: str, source_id: int) -> str:
@@ -177,7 +254,8 @@ def find_stream_file(folder: str, label: str, env_var: str) -> str:
     if not os.path.isdir(folder):
         raise FileNotFoundError(
             f"No {label} data folder at {folder!r}. The {label} stream is "
-            f"expected under <mojito_data_path>/{label}/L1."
+            f"expected under <mojito_data_path>/data/{label}/<sub> (see "
+            "l1_folder / DATA_SAMPLE_RATE)."
         )
     cands = sorted(
         f for f in os.listdir(folder) if f.endswith(".h5") and not f.startswith(".")
@@ -239,7 +317,8 @@ def find_combined_file(folder: str) -> str:
     if not os.path.isdir(folder):
         raise FileNotFoundError(
             f"No combined-data folder at {folder!r}. The combined stream is "
-            "expected under <mojito_data_path>/COMBINED/L1."
+            "expected under <mojito_data_path>/data/COMBINED/<sub> (see "
+            "l1_folder / DATA_SAMPLE_RATE)."
         )
     cands = sorted(
         f for f in os.listdir(folder)
@@ -424,9 +503,11 @@ class L1DataLoader:
         return {
             "GB": "wdwd_cat_mojito_lite_processed.hdf5",
             "VGB": "vgb_cat_mojito_lite_processed.hdf5",
-            "MBHB": "mbhb_cat_mojito_lite_processed_MT_rounding_fixed.hdf5",
-            "EMRI": "emri_cat_mojito_lite_processed_MT.hdf5",
-            "SOBHB": "sobhb_cat_mojito_lite_processed_MT.hdf5",
+            # ACCRE fork: the names shipped in mojito_light_v1_0_1/catalogues
+            # (upstream read the *_MT / *_MT_rounding_fixed variants).
+            "MBHB": "mbhb_cat_mojito_lite_processed.hdf5",
+            "EMRI": "emri_cat_mojito_lite_processed.hdf5",
+            "SOBHB": "sobhb_cat_mojito_lite_processed.hdf5",
         }
 
     def load_single_binary(self, group: h5py.Group, binary_id: int, source_type: str) -> dict:
@@ -545,7 +626,7 @@ class L1DataLoader:
                     "stream already contains the instrument noise, so adding "
                     "the NOISE brick would double-count it. Drop NOISE."
                 )
-            subfolder = os.path.join(self.data_folder, "COMBINED", "L1")
+            subfolder = l1_folder(self.data_folder, "COMBINED")
             file_path = find_combined_file(subfolder)
 
             _t0 = _t.perf_counter()
@@ -583,7 +664,7 @@ class L1DataLoader:
                 logger.info(f"TDI sampling frequency: {tdi_fs} Hz")
 
         if "NOISE" in self.source_types:
-            subfolder = os.path.join(self.data_folder, "INSTRUMENT", "L1")
+            subfolder = l1_folder(self.data_folder, "INSTRUMENT")
             file_path = find_file(subfolder, "NOISE", 00)
 
             if orbits is None:
@@ -652,7 +733,7 @@ class L1DataLoader:
                     "foreground, so adding the GALFOR brick would "
                     "double-count it. Drop GALFOR."
                 )
-            subfolder = os.path.join(self.data_folder, "GALFOR", "L1")
+            subfolder = l1_folder(self.data_folder, "GALFOR")
             file_path = find_stream_file(subfolder, "GALFOR", "MOJITO_GALFOR_FILE")
 
             if orbits is None:
@@ -700,7 +781,7 @@ class L1DataLoader:
 
         for source_type in self.source_types:
 
-            subfolder = os.path.join(self.data_folder, source_type, "L1")
+            subfolder = l1_folder(self.data_folder, source_type)
 
             if source_type in ["GB", "VGB"]:
                 ids = [0]  # only one file for GB/VGB

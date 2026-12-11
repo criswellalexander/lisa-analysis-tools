@@ -52,8 +52,6 @@ gf_mpiexec() {
     # In place: hide any enclosing Slurm allocation from mpiexec, so Open MPI
     # sizes its slots from this node's CPU set, not from the allocation's task
     # count (an interactive job typically grants 1 task).
-    ##NEEDS REVIEW: that dropping SLURM_* fully disables Open MPI's Slurm support
-    ## has been seen to work (local 4-rank smoke run), not checked in Open MPI docs.
     ( for _v in $(compgen -e); do
         case "${_v}" in SLURM_*) unset "${_v}" ;; esac
       done

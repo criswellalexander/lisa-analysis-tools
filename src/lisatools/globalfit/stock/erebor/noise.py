@@ -1107,8 +1107,9 @@ def resolve_noise_file(
     """Resolve the mojito NOISE brick path for a run.
 
     An ``explicit`` path (``general.noise_file`` / env ``NOISE_FILE``) wins and
-    must exist; otherwise look for the standard
-    ``<mojito_data_path>/data/INSTRUMENT/L1/NOISE_*`` brick. Returns ``None``
+    must exist; otherwise look for the
+    ``<mojito_data_path>/data/INSTRUMENT/<sub>/NOISE_*`` brick, ``<sub>`` per
+    ``DATA_SAMPLE_RATE`` (:func:`~lisatools.globalfit.preprocessing.l1_folder`). Returns ``None``
     when nothing is found (callers fall back to the analytic stock levels).
 
     Args:
@@ -1128,10 +1129,11 @@ def resolve_noise_file(
                 "at a mojito NOISE L1 .h5 file."
             )
         return explicit
-    folder = os.path.join(mojito_data_path, "data", "INSTRUMENT", "L1")
+    from ...preprocessing import find_file, l1_folder
+
+    folder = l1_folder(os.path.join(mojito_data_path, "data"), "INSTRUMENT")
     if not os.path.isdir(folder):
         return None
-    from ...preprocessing import find_file
 
     try:
         return find_file(folder, "NOISE", 0)
@@ -1193,7 +1195,8 @@ def wire_unequal_arm_psd(gs, psd) -> None:
         raise FileNotFoundError(
             "unequal_arm=1 but no mojito NOISE brick was found: set "
             "general.noise_file / NOISE_FILE or add "
-            f"data/INSTRUMENT/L1/NOISE_* under {gs.mojito_data_path!r}."
+            f"data/INSTRUMENT/<sub>/NOISE_* (DATA_SAMPLE_RATE folder) under "
+            f"{gs.mojito_data_path!r}."
         )
     with h5py.File(noise_file, "r") as fh:
         if "ltts" not in fh:

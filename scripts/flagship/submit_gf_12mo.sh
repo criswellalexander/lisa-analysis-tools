@@ -224,7 +224,9 @@ if [ "${GF_RUN_HERE}" = "1" ]; then
   export NGPUS
   CUDA_VISIBLE_DEVICES=$(IFS=,; echo "${_HERE_DEVS[*]:0:${NGPUS}}")
   export CUDA_VISIBLE_DEVICES
-  _HERE_CORES=$(nproc)
+  # CPU set of this process. GNU nproc also honours OMP_NUM_THREADS /
+  # OMP_THREAD_LIMIT (often 1 in cluster shells), so drop them for the count.
+  _HERE_CORES=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
   # nearest enclosing cgroup-v2 memory limit (a Slurm job's sits a few levels up)
   _HERE_MEM_LIM="none"
   _cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
@@ -526,6 +528,21 @@ export MOJITO_DATA_PATH=${MOJITO_DATA_PATH:-/data/taylor_group/lisa_common_datas
 # the residual-spectrum and data/template/residual panels. Required by
 # GF_MONITOR_AFTER_SAVE=1; harmless otherwise -- the sampler never reads it.
 export MOJITO_INFO_PATH=${MOJITO_INFO_PATH:-${MOJITO_DATA_PATH}}
+# ACCRE: which Mojito cadence to read (lisatools.globalfit.preprocessing.l1_folder).
+#   0p4Hz (default): the 2.5 s product, data/<TYPE>/L1_0p4Hz for every type.
+#   4Hz:             the 0.25 s product, data/<TYPE>/L1 (COMBINED: data/COMBINED,
+#                    noise: data/INSTRUMENT/L1/extprec). Files only: nothing is
+#                    downsampled, and the settings below are tuned for 2.5 s.
+export DATA_SAMPLE_RATE=${DATA_SAMPLE_RATE:-0p4Hz}
+case "${DATA_SAMPLE_RATE}" in
+  0p4Hz) ;;
+  4Hz)
+    echo "[DATA] WARNING: DATA_SAMPLE_RATE=4Hz reads the 0.25 s Mojito files. This run is"
+    echo "[DATA]   tuned for 2.5 s data (WDM grid, EMRI lookup table DT2p5) and the loader"
+    echo "[DATA]   does not downsample: 4Hz is untested end to end (~10x the data)." ;;
+  *) echo "[DATA] REFUSING: DATA_SAMPLE_RATE=${DATA_SAMPLE_RATE} (use 0p4Hz or 4Hz)."; exit 2 ;;
+esac
+echo "[DATA] DATA_SAMPLE_RATE=${DATA_SAMPLE_RATE} under ${MOJITO_DATA_PATH}/data"
 # ---- MID-RUN MONITOR (user request 2026-09-27) -----------------------------
 # The saver rank (walkers=[0,0), no sampling work) builds the page and the
 # snapshot tar in the quiet gap after a save, so the artifact tracks the run
@@ -5974,9 +5991,12 @@ if not os.path.isfile(mod):
     print(f"[V8-NOISE] REFUSING: modulation table {mod!r} not found.")
     raise SystemExit(2)
 if not noise_file:
-    hits = sorted(glob.glob(os.path.join(mojito, "data", "INSTRUMENT", "L1", "NOISE_*")))
+    from lisatools.globalfit.preprocessing import l1_folder
+    nd = l1_folder(os.path.join(mojito, "data"), "INSTRUMENT")   # per DATA_SAMPLE_RATE
+    hits = sorted(glob.glob(os.path.join(nd, "NOISE_*")))
     if not hits:
-        print(f"[V8-NOISE] REFUSING: no NOISE_* brick under {mojito!r} and NOISE_FILE unset.")
+        print(f"[V8-NOISE] REFUSING: no NOISE_* brick in {nd!r} "
+              f"(DATA_SAMPLE_RATE={os.environ.get('DATA_SAMPLE_RATE')}) and NOISE_FILE unset.")
         raise SystemExit(2)
     noise_file = hits[0]
 with h5py.File(noise_file, "r") as f:
@@ -6042,7 +6062,8 @@ if "COMBINED" in types:
                   f"{clash} -- the combined stream already contains it "
                   "(the loader refuses this at build).")
             bad = True
-    folder = os.path.join(mojito, "data", "COMBINED", "L1")
+    from lisatools.globalfit.preprocessing import l1_folder
+    folder = l1_folder(os.path.join(mojito, "data"), "COMBINED")   # per DATA_SAMPLE_RATE
     override = os.environ.get("MOJITO_COMBINED_FILE", "").strip()
     if override:
         p = override if os.path.isabs(override) else os.path.join(folder, override)
@@ -6077,7 +6098,8 @@ else:
         if not ids.strip():
             print(f"[SOURCES] {cls}: not armed (empty id list).")
             continue
-        d = os.path.join(mojito, "data", cls, "L1")
+        from lisatools.globalfit.preprocessing import l1_folder
+        d = l1_folder(os.path.join(mojito, "data"), cls)   # per DATA_SAMPLE_RATE
         hits = sorted(glob.glob(os.path.join(d, "*")))
         if not hits:
             print(f"[SOURCES] REFUSING: {cls} armed (ids {ids}) but no bricks "

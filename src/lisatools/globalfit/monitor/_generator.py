@@ -4147,14 +4147,15 @@ try:
     # summed the FIRST local brick of each type instead -- an arbitrary
     # source (on the laptop cache MBHB 16, merging at 111 d), so the page
     # showed a "residual" MBH merger the run had in fact fitted.
-    from lisatools.globalfit.preprocessing import find_combined_file, find_file
+    # Folders per DATA_SAMPLE_RATE (ACCRE fork), as the run itself read them.
+    from lisatools.globalfit.preprocessing import find_combined_file, find_file, l1_folder
     _stypes = re.search(r"'source_types':\s*\[([^\]]*)\]", _pk)
     _stypes = re.findall(r"'(\w+)'", _stypes.group(1)) if _stypes else []
     _files = {}
     if "COMBINED" in _stypes:
         try:
             _cfp = find_combined_file(
-                os.path.join(MOJITO_CAT_DIR, "data", "COMBINED", "L1"))
+                l1_folder(os.path.join(MOJITO_CAT_DIR, "data"), "COMBINED"))
             _bad = unusable_brick_note(_cfp, "data/template/residual data stream")
             if _bad:
                 raise OSError(_bad)
@@ -4167,7 +4168,7 @@ try:
                 f"run's own per-type bricks that ARE cached instead.")
     if not _files:
         for _t in _types:
-            _folder = os.path.join(MOJITO_CAT_DIR, "data", _SUBDIR.get(_t, _t), "L1")
+            _folder = l1_folder(os.path.join(MOJITO_CAT_DIR, "data"), _SUBDIR.get(_t, _t))
             _ids = re.search(rf"'{_t}':\s*\[([^\]]*)\]", _pk)
             _ids = ([int(x) for x in re.findall(r"\d+", _ids.group(1))]
                     if _ids else [0])
@@ -8355,7 +8356,9 @@ _SRC_BRANCH_SPECS = {
             ("t_plunge",  r"$t_c$ [s]"),
         ],
         key_idx=[0, 1, 2, 3, 10, 4, 8, 9],   # M, Q, chi1, chi2, tc, dist, RA, sin_dec
+        # ACCRE fork: the mojito_light_v1_0_1 name first; upstream's after it.
         cat_files=(
+            "mbhb_cat_mojito_lite_processed.hdf5",
             "mbhb_cat_mojito_lite_processed_MT_rounding_fixed.hdf5",
             "mbhb_cat_mojito_lite_processed_MT.hdf5",
         ),
@@ -8377,7 +8380,8 @@ _SRC_BRANCH_SPECS = {
             ("Phi_r0",   r"$\Phi_{r,0}$"),
         ],
         key_idx=[0, 2, 3, 4, 5],   # logm1 (M), a, p0, e0, dist
-        cat_files=("emri_cat_mojito_lite_processed_MT.hdf5",),
+        cat_files=("emri_cat_mojito_lite_processed.hdf5",
+                   "emri_cat_mojito_lite_processed_MT.hdf5"),
     ),
     "sobbh": dict(
         cls="SOBHB",
@@ -8395,7 +8399,8 @@ _SRC_BRANCH_SPECS = {
             ("phi0",   r"$\phi_0$"),
         ],
         key_idx=[0, 1, 6, 4, 7, 8],   # logm1, logm2, f_low, dist, phiS, cosqS
-        cat_files=("sobhb_cat_mojito_lite_processed_MT.hdf5",),
+        cat_files=("sobhb_cat_mojito_lite_processed.hdf5",
+                   "sobhb_cat_mojito_lite_processed_MT.hdf5"),
     ),
 }
 
