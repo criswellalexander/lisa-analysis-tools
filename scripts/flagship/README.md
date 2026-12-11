@@ -52,6 +52,26 @@ this README describes upstream's design, which is otherwise unchanged):
   It ends with `ALL PROBES PASSED` / exit 0. For other shapes, set `--gres`,
   `--ntasks` and `NGPUS` on the `sbatch` line (see the script header).
 
+* **Interactive / in-place runs.** `./scripts/flagship/submit_gf_<run>.sh --here`
+  (or `GF_RUN_HERE=1`) runs the job in the current shell instead of submitting
+  it. Use it, for example, inside an interactive allocation or on any GPU
+  node.
+  - **GPUs:** it uses the GPUs it can see: `CUDA_VISIBLE_DEVICES` if set,
+    otherwise `nvidia-smi`. It rounds down to 8, 4 or 2 (the batch shapes) and
+    uses the first ones. `NGPUS=2|4|8` picks fewer; fewer than 2 GPUs is
+    refused.
+  - **Cores:** each rank gets the batch request (`2 + EMRI_TRAJ_WORKERS`),
+    capped by the shell's CPU set. It warns when it has to give less.
+  - **RAM and time:** the cgroup memory limit and the node's free RAM are
+    reported only, with no threshold. Inside a Slurm job it also reports the
+    allocation's remaining time, since the run dies when the allocation ends.
+  - **Output:** the store is the run's default; set `STORE_DIR=/path` to put it
+    elsewhere. All output is also written to
+    `${STORE_DIR}/interactive_<host>_<UTC>.log`. The run is in the foreground,
+    so start it inside tmux or screen (it warns otherwise).
+  - **Preview:** `--here --plan` prints the detected resources and the rank plan,
+    then exits without launching.
+
 Overrides on the launch line (none needs a rebuild):
 
 | Knob | Default |

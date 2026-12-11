@@ -3590,7 +3590,8 @@ class GpuRoutingDispatchTest(unittest.TestCase):
 
     def _in_job(self, script, **env):
         text = open(script).read()
-        funcs = _shell_block(text, "_gf_routing_on() {", 'if [ -z "${SLURM_JOB_ID:-}" ]; then')
+        # prefix only: the ACCRE flagship dispatch line also ORs in GF_RUN_HERE
+        funcs = _shell_block(text, "_gf_routing_on() {", 'if [ -z "${SLURM_JOB_ID:-}" ]')
         block = _shell_block(text, "_GF_ROUTING=0\n", "export NUM_ITERATIONS=")
         full = {"PATH": os.environ.get("PATH", ""), "_k": "1",
                 "GF_LEGACY_RANK_LAYOUT": "0"}

@@ -317,7 +317,12 @@ class WiringTest(unittest.TestCase):
             self.assertIn("export GF_MONITOR_RANK=${GF_MONITOR_RANK:-1}", s)
             self.assertIn("NTASKS=$(( NTASKS + 1 ))", s)
             self.assertIn('GF_MONITOR_RANK="${GF_MONITOR_RANK}"', s)   # --export
-            self.assertIn('[ "${SLURM_NTASKS}" -ne $(( _RUN_TASKS + 1 )) ]', s)
+            if rel.startswith("scripts/flagship/"):
+                # ACCRE fork: the granted count is GF_NTASKS in the in-place mode
+                self.assertIn('_GF_NTASKS=${GF_NTASKS:-${SLURM_NTASKS:-}}', s)
+                self.assertIn('[ "${_GF_NTASKS}" -ne $(( _RUN_TASKS + 1 )) ]', s)
+            else:
+                self.assertIn('[ "${SLURM_NTASKS}" -ne $(( _RUN_TASKS + 1 )) ]', s)
             self.assertIn("export GF_MONITOR_RANK=0", s)
             self.assertIn("export GF_MONITOR_ITER=${GF_MONITOR_ITER:-10}", s)
             self.assertNotIn("export GF_MONITOR_ITER=3", s)

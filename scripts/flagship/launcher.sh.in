@@ -21,6 +21,19 @@
 
 set -euo pipefail
 
+# ---- in-place mode (ACCRE fork) ----------------------------------------------
+#     ./submit_gf_{{RUN}}.sh --here         # run HERE, in this shell, on the GPUs,
+#                                          # cores and RAM it can see (no sbatch)
+#     ./submit_gf_{{RUN}}.sh --here --plan  # print what --here would run, then exit
+# GF_RUN_HERE=1 is the same as --here. Runs in the foreground (use tmux/screen);
+# all output is also written to ${STORE_DIR}/interactive_<host>_<UTC>.log.
+GF_RUN_HERE=${GF_RUN_HERE:-0}
+GF_HERE_PLAN=${GF_HERE_PLAN:-0}
+if [ "${1:-}" = "--here" ]; then
+  GF_RUN_HERE=1; shift
+  if [ "${1:-}" = "--plan" ]; then GF_HERE_PLAN=1; shift; fi
+fi
+
 # ---- GPU-count self-dispatch + rank-layout knobs (2026-09-16: rank count
 # ---- now derives from the GPU count) ---------------------------------
 # ACCRE (accre-global-fit fork): NGPUS=2|4|8 -> partition batch_gpu, account
@@ -133,7 +146,62 @@ _gf_routing_layout() {
   fi
   return 0
 }
-if [ -z "${SLURM_JOB_ID:-}" ]; then
+# ---- in-place mode: detect what this shell can use ---------------------------
+# GPUs: CUDA_VISIBLE_DEVICES when set (even empty = none), else every device
+# nvidia-smi lists. NGPUS = the largest of 8/4/2 that fits (the batch shapes),
+# or an explicit NGPUS=2|4|8 no larger than the visible count; the run is then
+# confined to the first NGPUS devices. Cores = this process's CPU set (nproc).
+# RAM is REPORTED only: the nearest cgroup memory limit, plus node MemAvailable.
+if [ "${GF_RUN_HERE}" = "1" ]; then
+  if [ "${CUDA_VISIBLE_DEVICES+set}" = "set" ]; then
+    IFS=, read -r -a _HERE_DEVS <<< "${CUDA_VISIBLE_DEVICES}"
+  else
+    mapfile -t _HERE_DEVS < <(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | tr -d ' ')
+  fi
+  _HERE_NVIS=${#_HERE_DEVS[@]}
+  if [ -n "${NGPUS:-}" ]; then
+    case "${NGPUS}" in
+      2|4|8) ;;
+      *) echo "[HERE] REFUSING: NGPUS=${NGPUS} unsupported (2, 4 or 8)."; exit 2 ;;
+    esac
+    if [ "${NGPUS}" -gt "${_HERE_NVIS}" ]; then
+      echo "[HERE] REFUSING: NGPUS=${NGPUS} but only ${_HERE_NVIS} GPU(s) visible."; exit 2
+    fi
+  else
+    NGPUS=0
+    for _n in 8 4 2; do
+      if [ "${_HERE_NVIS}" -ge "${_n}" ]; then NGPUS=${_n}; break; fi
+    done
+    if [ "${NGPUS}" = "0" ]; then
+      echo "[HERE] REFUSING: ${_HERE_NVIS} GPU(s) visible; an in-place run needs at least 2."; exit 2
+    fi
+  fi
+  export NGPUS
+  CUDA_VISIBLE_DEVICES=$(IFS=,; echo "${_HERE_DEVS[*]:0:${NGPUS}}")
+  export CUDA_VISIBLE_DEVICES
+  _HERE_CORES=$(nproc)
+  # nearest enclosing cgroup-v2 memory limit (a Slurm job's sits a few levels up)
+  _HERE_MEM_LIM="none"
+  _cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+  while [ -n "${_cg}" ]; do
+    _lim=$(cat "/sys/fs/cgroup${_cg}/memory.max" 2>/dev/null || echo max)
+    if [ "${_lim}" != "max" ]; then _HERE_MEM_LIM="$(( _lim / 1073741824 )) GB"; break; fi
+    [ "${_cg}" = "/" ] && break
+    _cg=$(dirname "${_cg}")
+  done
+  _HERE_MEM_AVAIL=$(awk '/^MemAvailable:/{printf "%d GB", $2/1048576}' /proc/meminfo)
+  echo "[HERE] in-place run on $(hostname -s): ${_HERE_NVIS} GPU(s) visible -> NGPUS=${NGPUS} (CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES})"
+  nvidia-smi -i "${CUDA_VISIBLE_DEVICES}" --query-gpu=index,name,memory.used,memory.total \
+             --format=csv,noheader 2>/dev/null | sed 's/^/[HERE]   GPU /' || true
+  echo "[HERE] ${_HERE_CORES} cores | RAM: cgroup limit ${_HERE_MEM_LIM}, node MemAvailable ${_HERE_MEM_AVAIL}"
+  if [ -n "${SLURM_JOB_ID:-}" ]; then
+    echo "[HERE] inside Slurm job ${SLURM_JOB_ID}: $(squeue -h -j "${SLURM_JOB_ID}" -o %L 2>/dev/null || echo '?') left; the run dies with the allocation."
+  fi
+fi
+
+# The self-dispatch block computes the rank layout for BOTH modes; only the
+# batch mode ends in `exec sbatch`.
+if [ -z "${SLURM_JOB_ID:-}" ] || [ "${GF_RUN_HERE}" = "1" ]; then
   NGPUS=${NGPUS:-{{NGPUS_DEFAULT}}}                # the run's default (runs.py ngpus_default; on ACCRE every NGPUS is 1 node)
   GPUS_PER_RANK=${GPUS_PER_RANK:-}
   RANKS_PER_GPU=${RANKS_PER_GPU:-1}
@@ -232,7 +300,7 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
     fi
     _gf_gpus_trap "${_NW_PER}" "${_k}" "${_NW_SUBMIT}" "${N_COMPUTE}" || exit 2
   fi
-  echo "[SUBMIT] NGPUS=${NGPUS} -> sbatch --partition=${_NGPU_PART} --account=${_ACCOUNT} --gres=${_GRES} --nodes=${_NODES} --mem=${_MEM} --time=${_TIME} --ntasks=${NTASKS} (N_COMPUTE=${N_COMPUTE} compute ranks + 1 saver + GF_MONITOR_RANK=${GF_MONITOR_RANK} monitor)"
+  [ "${GF_RUN_HERE}" = "1" ] || echo "[SUBMIT] NGPUS=${NGPUS} -> sbatch --partition=${_NGPU_PART} --account=${_ACCOUNT} --gres=${_GRES} --nodes=${_NODES} --mem=${_MEM} --time=${_TIME} --ntasks=${NTASKS} (N_COMPUTE=${N_COMPUTE} compute ranks + 1 saver + GF_MONITOR_RANK=${GF_MONITOR_RANK} monitor)"
   _DIST_FLAG=""
   if [ "${_NODES}" -gt 1 ]; then
     _DIST_FLAG="--distribution=cyclic"
@@ -245,12 +313,32 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
   if [ "${EMRI_LIKELIHOOD:-direct}" = "direct" ]; then
     _CPT=$(( 2 + ${EMRI_TRAJ_WORKERS:-8} ))
   fi
-  echo "[SUBMIT] --cpus-per-task=${_CPT} (EMRI_LIKELIHOOD=${EMRI_LIKELIHOOD:-direct}, EMRI_TRAJ_WORKERS=${EMRI_TRAJ_WORKERS:-8})"
-  exec sbatch --partition="${_NGPU_PART}" --account="${_ACCOUNT}" --gres="${_GRES}" \
-       --nodes="${_NODES}" --mem="${_MEM}" --time="${_TIME}" \
-       --ntasks="${NTASKS}" --cpus-per-task="${_CPT}" ${_DIST_FLAG} \
-       --export=ALL,NGPUS="${NGPUS}",GPUS_PER_RANK="${GPUS_PER_RANK}",RANKS_PER_GPU="${RANKS_PER_GPU}",GF_LEGACY_RANK_LAYOUT="${GF_LEGACY_RANK_LAYOUT}",GF_MONITOR_RANK="${GF_MONITOR_RANK}"${_ROUTING_EXPORT} \
-       "$0" "$@"
+  [ "${GF_RUN_HERE}" = "1" ] || echo "[SUBMIT] --cpus-per-task=${_CPT} (EMRI_LIKELIHOOD=${EMRI_LIKELIHOOD:-direct}, EMRI_TRAJ_WORKERS=${EMRI_TRAJ_WORKERS:-8})"
+  if [ "${GF_RUN_HERE}" = "1" ]; then
+    # In place: the rank count and per-rank cores the job phase and gf_mpiexec
+    # (accre_job.sh) use instead of SLURM_NTASKS / SLURM_CPUS_PER_TASK. Cores
+    # per rank = the batch request (_CPT), capped by this shell's CPU set.
+    GF_CPUS_PER_RANK=$(( _HERE_CORES / NTASKS ))
+    if [ "${GF_CPUS_PER_RANK}" -gt "${_CPT}" ]; then GF_CPUS_PER_RANK=${_CPT}; fi
+    if [ "${GF_CPUS_PER_RANK}" -lt 1 ]; then
+      echo "[HERE] REFUSING: ${_HERE_CORES} cores for ${NTASKS} ranks."; exit 2
+    fi
+    if [ "${GF_CPUS_PER_RANK}" -lt "${_CPT}" ]; then
+      echo "[HERE] WARNING: ${GF_CPUS_PER_RANK} cores per rank < the batch ${_CPT} (2 + EMRI_TRAJ_WORKERS): EMRI trajectory workers will share cores."
+    fi
+    export GF_NTASKS=${NTASKS} GF_CPUS_PER_RANK GF_GPUS_ON_NODE=${NGPUS}
+    export GPUS_PER_RANK RANKS_PER_GPU
+    echo "[HERE] NGPUS=${NGPUS} -> ${NTASKS} ranks (N_COMPUTE=${N_COMPUTE} compute + 1 saver + GF_MONITOR_RANK=${GF_MONITOR_RANK} monitor) x ${GF_CPUS_PER_RANK} cores, mpiexec in place (no sbatch)"
+    if [ "${GF_HERE_PLAN}" = "1" ]; then
+      echo "[HERE] --plan: nothing launched."; exit 0
+    fi
+  else
+    exec sbatch --partition="${_NGPU_PART}" --account="${_ACCOUNT}" --gres="${_GRES}" \
+         --nodes="${_NODES}" --mem="${_MEM}" --time="${_TIME}" \
+         --ntasks="${NTASKS}" --cpus-per-task="${_CPT}" ${_DIST_FLAG} \
+         --export=ALL,NGPUS="${NGPUS}",GPUS_PER_RANK="${GPUS_PER_RANK}",RANKS_PER_GPU="${RANKS_PER_GPU}",GF_LEGACY_RANK_LAYOUT="${GF_LEGACY_RANK_LAYOUT}",GF_MONITOR_RANK="${GF_MONITOR_RANK}"${_ROUTING_EXPORT} \
+         "$0" "$@"
+  fi
 fi
 
 # ---- environment (ACCRE: the batch equivalent of the `setup-erebor` alias) --
@@ -298,6 +386,15 @@ STORE_DIR=${STORE_DIR:-{{STORE_DIR}}}
 # negligible (a few hundred KB/hour; nvidia-smi polling is cheap) and the
 # monitor's gpu_util panel reads it unchanged.
 mkdir -p ${STORE_DIR}
+# In place: everything from here on also goes to a log in the store.
+if [ "${GF_RUN_HERE}" = "1" ]; then
+  HERE_LOG=${STORE_DIR}/interactive_$(hostname -s)_$(date -u +%Y%m%dT%H%M%SZ).log
+  exec > >(tee -a "${HERE_LOG}") 2>&1
+  echo "[HERE] output also -> ${HERE_LOG}"
+  if [ -z "${TMUX:-}${STY:-}" ]; then
+    echo "[HERE] WARNING: not inside tmux/screen: closing this terminal or losing the connection kills the run."
+  fi
+fi
 GPU_SAMPLE_SEC=${GPU_SAMPLE_SEC:-5}
 GPU_LOG=${STORE_DIR}/gpu_util_${SLURM_JOB_ID:-manual_$(date +%s)}.csv
 nvidia-smi --query-gpu=timestamp,index,name,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,temperature.gpu \
@@ -329,7 +426,7 @@ GPU_PROC_PID=$!
 # the only way to see these lines while the job is still running.
 SLURM_LOG={{OUTPUT_ROOT}}/{{LOG_STEM}}_${SLURM_JOB_ID:-manual}.log
 LOG_MIRROR_PID=""
-if [ -n "${SLURM_JOB_ID:-}" ]; then
+if [ -n "${SLURM_JOB_ID:-}" ] && [ "${GF_RUN_HERE}" != "1" ]; then
   ( while true; do
       cp -f "${SLURM_LOG}" "${STORE_DIR}/slurm_stdout_${SLURM_JOB_ID}.log" 2>/dev/null || true
       sleep 30
@@ -448,7 +545,7 @@ export GPU_BACKEND=${GPU_BACKEND:-cuda12x}
 # NGPUS is the pre-submit intent, SLURM_GPUS_ON_NODE the in-job truth.
 # NOTE GB_N_SUBBANDS below is PER GPU, so total sub-band residency scales
 # with the count automatically; nvidia-smi telemetry samples every device.
-_NGPUS_EFF=${SLURM_GPUS_ON_NODE:-${NGPUS:-2}}
+_NGPUS_EFF=${GF_GPUS_ON_NODE:-${SLURM_GPUS_ON_NODE:-${NGPUS:-2}}}   # GF_*: in-place mode
 # printf join, NOT `seq -s,` (BSD seq leaves a trailing separator, which
 # the driver's GPUS parser would choke on -- caught in the local smoke).
 GPUS=$(printf ",%d" $(seq 0 $((_NGPUS_EFF - 1)))); GPUS=${GPUS:1}
@@ -456,6 +553,9 @@ export GPUS
 echo "[GPUS] ${_NGPUS_EFF} GPUs -> GPUS=${GPUS} (partition ${SLURM_JOB_PARTITION:-n/a})"
 
 # ---- rank-layout knobs, re-derived in-job -----------------------------
+# Node count of this run: the allocation's, or 1 in place (this node only).
+_GF_NNODES=${SLURM_NNODES:-1}
+[ "${GF_RUN_HERE}" = "1" ] && _GF_NNODES=1
 # The self-dispatch block above already exports these via `--export=ALL,...`
 # when the script is run directly; a manual `sbatch --gres=... <script>`
 # skips that block entirely (SLURM_JOB_ID is already set at job start), so
@@ -481,8 +581,8 @@ fi
 # block forces GF_LEGACY_RANK_LAYOUT=0 at NGPUS=4, but a manual
 # `sbatch --nodes=2 --ntasks=5 <script>` skips that block entirely -- so
 # force it here too, off the GRANTED allocation, and say so loudly.
-if [ "${SLURM_NNODES:-1}" -gt 1 ] && [ "${GF_LEGACY_RANK_LAYOUT}" = "1" ]; then
-  echo "[SUBMIT] SLURM_NNODES=${SLURM_NNODES} > 1: FORCING GF_LEGACY_RANK_LAYOUT=0"
+if [ "${_GF_NNODES}" -gt 1 ] && [ "${GF_LEGACY_RANK_LAYOUT}" = "1" ]; then
+  echo "[SUBMIT] NNODES=${_GF_NNODES} > 1: FORCING GF_LEGACY_RANK_LAYOUT=0"
   echo "[SUBMIT]   (the legacy single-compute-rank layout is per-node and cannot"
   echo "[SUBMIT]    span an allocation -- every rank on the other node(s) would"
   echo "[SUBMIT]    build, idle and waste the node)."
@@ -492,9 +592,9 @@ export GF_LEGACY_RANK_LAYOUT
 if [ "${GF_LEGACY_RANK_LAYOUT}" = "1" ]; then
   N_COMPUTE_EFF=1
 else
-  N_COMPUTE_EFF=$(( ${SLURM_NNODES:-1} * _NGPUS_EFF * RANKS_PER_GPU / _k ))
+  N_COMPUTE_EFF=$(( ${_GF_NNODES} * _NGPUS_EFF * RANKS_PER_GPU / _k ))
   if [ "${N_COMPUTE_EFF}" -lt 1 ]; then
-    echo "[SUBMIT] N_COMPUTE=${N_COMPUTE_EFF} from NNODES=${SLURM_NNODES:-1} x"
+    echo "[SUBMIT] N_COMPUTE=${N_COMPUTE_EFF} from NNODES=${_GF_NNODES} x"
     echo "[SUBMIT]   GPUS=${_NGPUS_EFF} x RANKS_PER_GPU=${RANKS_PER_GPU} /"
     echo "[SUBMIT]   GPUS_PER_RANK=${_k}: inconsistent knobs (GPUS_PER_RANK larger"
     echo "[SUBMIT]   than the granted pool?). Leaving NWALKERS alone; build_layout"
@@ -512,9 +612,10 @@ if [ "${GF_LEGACY_RANK_LAYOUT}" = "1" ]; then
 else
   _RUN_TASKS=$(( N_COMPUTE_EFF + 1 ))
 fi
-if [ "${GF_MONITOR_RANK}" = "1" ] && [ -n "${SLURM_NTASKS:-}" ] \
-    && [ "${SLURM_NTASKS}" -ne $(( _RUN_TASKS + 1 )) ]; then
-  echo "[SUBMIT] GF_MONITOR_RANK=1 but SLURM_NTASKS=${SLURM_NTASKS} != ${_RUN_TASKS} run"
+_GF_NTASKS=${GF_NTASKS:-${SLURM_NTASKS:-}}   # GF_NTASKS: in-place mode
+if [ "${GF_MONITOR_RANK}" = "1" ] && [ -n "${_GF_NTASKS}" ] \
+    && [ "${_GF_NTASKS}" -ne $(( _RUN_TASKS + 1 )) ]; then
+  echo "[SUBMIT] GF_MONITOR_RANK=1 but ${_GF_NTASKS} tasks != ${_RUN_TASKS} run"
   echo "[SUBMIT]   ranks + 1 monitor: DISARMING it (GF_MONITOR_RANK=0) so no run"
   echo "[SUBMIT]   rank is taken; the page/tar are built on the saver as before."
   export GF_MONITOR_RANK=0
@@ -5679,7 +5780,7 @@ except (ValueError, OSError, TimeoutError) as exc:
     sys.exit(2)
 print(f"[EMRI-PREFLIGHT] lookup table {table_path}: {status} "
       f"({time.time() - t_table:.0f} s)")
-cpus = os.environ.get("SLURM_CPUS_PER_TASK")
+cpus = os.environ.get("GF_CPUS_PER_RANK") or os.environ.get("SLURM_CPUS_PER_TASK")
 if cpus is not None and int(cpus) < 1 + cfg["emri_traj_workers"]:
     print(f"[EMRI-PREFLIGHT] WARNING: --cpus-per-task={cpus} < 1 + EMRI_TRAJ_WORKERS="
           f"{cfg['emri_traj_workers']}: the trajectory workers will share cores (submit "

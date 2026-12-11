@@ -28,6 +28,7 @@ import importlib.util
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -901,6 +902,7 @@ _STUB_MPIEXEC = """#!/usr/bin/env bash
 if [ "$1" = "--version" ]; then echo "mpiexec (stub)"; exit 0; fi
 for a in "$@"; do printf 'ARG %s\\n' "$a"; done
 env | grep -E '^(OMPI_MCA_|PRTE_MCA_|PMIX_MCA_|I_MPI_|UCX_MODULE_DIR)' | sed 's/^/LEAK /'
+env | grep -E '^SLURM_' | sed 's/^/SLURMENV /'
 exit 0
 """
 
@@ -952,6 +954,17 @@ class AccreMpiLaunchTest(unittest.TestCase):
                                 "--report-bindings", "python", "x.py"])
         self.assertNotIn("LEAK ", r.stdout)     # cluster-module settings dropped
 
+    def test_in_place_uses_gf_counts_and_hides_slurm(self):
+        r = self._gf_mpiexec({"GF_RUN_HERE": "1", "GF_NTASKS": "4", "GF_CPUS_PER_RANK": "7",
+                              "SLURM_JOB_ID": "123", "SLURM_NNODES": "2", "SLURM_NTASKS": "1",
+                              "SLURM_CPUS_PER_TASK": "56"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)   # no multi-node refusal
+        args = [l[4:] for l in r.stdout.splitlines() if l.startswith("ARG ")]
+        self.assertEqual(args[:2], ["-n", "4"])
+        self.assertIn("slot:PE=7", args)
+        self.assertNotIn("SLURMENV ", r.stdout)   # the allocation is hidden from mpiexec
+        self.assertNotIn("LEAK ", r.stdout)
+
     def test_multi_node_is_refused(self):
         r = self._gf_mpiexec({"SLURM_NNODES": "2", "SLURM_NTASKS": "6",
                               "SLURM_CPUS_PER_TASK": "10"})
@@ -971,6 +984,81 @@ class AccreMpiLaunchTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("REFUSING: NODES=2", r.stdout)
         self.assertNotIn("--partition=", r.stdout)     # sbatch never reached
+
+
+# ---------------------------------------------------------------------------
+_STUB_NVIDIA_SMI = """#!/usr/bin/env bash
+case "$*" in
+  *"--query-gpu=index --format"*) printf '0\\n1\\n2\\n3\\n' ;;
+  *) echo "0, stub GPU, 0 MiB, 1 MiB" ;;
+esac
+"""
+
+
+class HereModeTest(unittest.TestCase):
+    """ACCRE fork: ``submit_gf_<run>.sh --here`` runs in place on the GPUs/cores
+    this shell sees (``--plan`` prints the plan and exits before the job phase)."""
+
+    def setUp(self):
+        self.d = _Dispatch()     # stub sbatch on PATH: must never be reached
+        stub = os.path.join(self.d.tmp.name, "nvidia-smi")
+        with open(stub, "w") as fh:
+            fh.write(_STUB_NVIDIA_SMI)
+        os.chmod(stub, 0o755)
+
+    def tearDown(self):
+        self.d.tmp.cleanup()
+
+    def _plan(self, overrides, prefix=()):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("SLURM_") and k not in _DISPATCH_ENV_KEYS
+               and k != "CUDA_VISIBLE_DEVICES"}
+        env["PATH"] = self.d.tmp.name + os.pathsep + env.get("PATH", "")
+        env.update(overrides)
+        return subprocess.run([*prefix, "bash", _path("3mo"), "--here", "--plan"], env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def _ok(self, r):
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("[HERE] --plan: nothing launched.", r.stdout)
+        self.assertNotIn("--partition=", r.stdout)       # sbatch never called
+        return r.stdout
+
+    def test_rounds_down_to_a_batch_shape_and_narrows_the_devices(self):
+        out = self._ok(self._plan({"CUDA_VISIBLE_DEVICES": "0,1,2"}))
+        self.assertIn("3 GPU(s) visible -> NGPUS=2 (CUDA_VISIBLE_DEVICES=0,1)", out)
+        self.assertIn("NGPUS=2 -> 4 ranks", out)
+        out = self._ok(self._plan({"CUDA_VISIBLE_DEVICES": "0,1,2,3,4"}))
+        self.assertIn("NGPUS=4 (CUDA_VISIBLE_DEVICES=0,1,2,3)", out)
+        self.assertIn("NGPUS=4 -> 6 ranks", out)
+
+    def test_without_cuda_visible_devices_nvidia_smi_is_asked(self):
+        out = self._ok(self._plan({}))
+        self.assertIn("4 GPU(s) visible -> NGPUS=4 (CUDA_VISIBLE_DEVICES=0,1,2,3)", out)
+
+    def test_refusals(self):
+        for ov in ({"CUDA_VISIBLE_DEVICES": "0"}, {"CUDA_VISIBLE_DEVICES": ""},
+                   {"CUDA_VISIBLE_DEVICES": "0,1,2,3", "NGPUS": "8"},
+                   {"CUDA_VISIBLE_DEVICES": "0,1,2,3", "NGPUS": "3"}):
+            with self.subTest(**ov):
+                r = self._plan(ov)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("[HERE] REFUSING", r.stdout)
+
+    def test_explicit_ngpus_uses_fewer(self):
+        out = self._ok(self._plan({"CUDA_VISIBLE_DEVICES": "4,5,6,7", "NGPUS": "2"}))
+        self.assertIn("NGPUS=2 (CUDA_VISIBLE_DEVICES=4,5)", out)
+
+    def test_cores_per_rank_are_capped_by_the_cpu_set(self):
+        cpus = sorted(os.sched_getaffinity(0))
+        if len(cpus) < 12 or not shutil.which("taskset"):
+            self.skipTest("needs 12 CPUs and taskset")
+        cpu_list = ",".join(map(str, cpus[:12]))
+        out = self._ok(self._plan({"CUDA_VISIBLE_DEVICES": "0,1"},
+                                  prefix=("taskset", "-c", cpu_list)))
+        self.assertIn("4 ranks (N_COMPUTE=2 compute + 1 saver + GF_MONITOR_RANK=1 monitor)"
+                      " x 3 cores", out)                 # 12 cores // 4 ranks
+        self.assertIn("[HERE] WARNING: 3 cores per rank < the batch 10", out)
 
 
 if __name__ == "__main__":
