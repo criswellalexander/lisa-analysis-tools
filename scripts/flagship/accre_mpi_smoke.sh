@@ -27,10 +27,14 @@ set -euo pipefail
 
 # ---- environment: same block as scripts/flagship/launcher.sh.in --------------
 set +u
-deactivate 2>/dev/null || true
+if [ -n "${VIRTUAL_ENV:-}" ]; then   # leave a caller's venv (see launcher.sh.in)
+  PATH=$(printf '%s' "${PATH}" | tr ':' '\n' | grep -v -x -F "${VIRTUAL_ENV}/bin" | paste -sd: -)
+  unset VIRTUAL_ENV VIRTUAL_ENV_PROMPT PYTHONHOME
+fi
+source /data/taylor_group/alexander_criswell/misc_software/miniconda3/etc/profile.d/conda.sh
+while [ "${CONDA_SHLVL:-0}" -gt 0 ]; do conda deactivate || break; done
 module purge >/dev/null 2>&1 || true
 module load cuda/12.9
-source /data/taylor_group/alexander_criswell/misc_software/miniconda3/etc/profile.d/conda.sh
 conda activate "${GF_CONDA_ENV:-erebor-env-2}"
 set -u
 cd "${LAT_ROOT:-/data/taylor_group/alexander_criswell/LISA/software/global-fit/LISAanalysistools}"

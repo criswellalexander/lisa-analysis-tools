@@ -350,12 +350,25 @@ fi
 # sbatch --export=ALL. nounset is relaxed around Lmod/conda: their activation
 # scripts reference unset variables, which `set -u` would turn into an exit.
 set +u
-deactivate 2>/dev/null || true
+# Leave whatever environment the caller had active, explicitly: a venv's
+# `deactivate` and an interactive shell's `conda` are shell FUNCTIONS that a
+# script does not inherit, and conda will not re-add the bin dir of an env it
+# thinks is already active -- so a `--here` launch from a shell with a venv on
+# top of erebor-env-2 used to end up on the system python (no lisatools).
+if [ -n "${VIRTUAL_ENV:-}" ]; then
+  PATH=$(printf '%s' "${PATH}" | tr ':' '\n' | grep -v -x -F "${VIRTUAL_ENV}/bin" | paste -sd: -)
+  unset VIRTUAL_ENV VIRTUAL_ENV_PROMPT PYTHONHOME
+fi
+source /data/taylor_group/alexander_criswell/misc_software/miniconda3/etc/profile.d/conda.sh
+while [ "${CONDA_SHLVL:-0}" -gt 0 ]; do conda deactivate || break; done
 module purge >/dev/null 2>&1 || true   # the sticky StdEnv/gcc/openmpi modules stay loaded
 module load cuda/12.9
-source /data/taylor_group/alexander_criswell/misc_software/miniconda3/etc/profile.d/conda.sh
 conda activate "${GF_CONDA_ENV:-erebor-env-2}"
 set -u
+if [ "$(command -v python)" != "${CONDA_PREFIX:-?}/bin/python" ]; then
+  echo "[ENV] REFUSING: python is $(command -v python), not ${CONDA_PREFIX:-?}/bin/python"
+  echo "[ENV]   (conda env ${GF_CONDA_ENV:-erebor-env-2} did not activate cleanly)."; exit 2
+fi
 # Run from a FIXED LAT checkout (overridable with LAT_ROOT): every relative path
 # below (the driver, packaged data files, the preflights' `from tests import ...`)
 # resolves inside it.

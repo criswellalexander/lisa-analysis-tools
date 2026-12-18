@@ -85,6 +85,35 @@ this README describes upstream's design, which is otherwise unchanged):
   - **Preview:** `--here --plan` prints the detected resources and the rank plan,
     then exits without launching.
 
+* **Unattended chain** (`chain.py`, `chain_watch.sbatch`). Runs the remaining
+  chain without you:
+  ```
+  python scripts/flagship/chain.py start --ngpus 2 --mail-user ADDR   # 6mo -> 24mo
+  python scripts/flagship/chain.py status
+  python scripts/flagship/chain.py stop     # watchers only; run jobs keep running
+  ```
+  - **Options:** `--from` and `--to` pick a sub-chain (default `6mo`..`24mo`).
+    `--env K=V` (repeatable) adds a launch-line knob to every run, e.g.
+    `WALLTIME`.
+  - **Runs:** each run is a normal sbatch of its launcher, with the `NGPUS` given
+    at start. The next run is submitted once its parent's store reaches
+    `NUM_ITERATIONS`, read from the h5 attr `global_fit.iteration`.
+  - **When a job ends early:**
+    - TIMEOUT: resubmitted, which resumes the store. There's no limit.
+    - CANCELLED: halts the chain.
+    - Any other end, including a store short of `NUM_ITERATIONS`: resubmitted up
+      to 3 times per run, then the chain halts.
+  - **The watcher:** a 1-core job on `batch` (account `taylor_group`, 200 h). It
+    queues its successor (`afterany`) as soon as it starts, and leaves about
+    30 min before its limit. A crashed or killed watcher is therefore replaced
+    as well.
+  - **Mail:** run jobs mail on END and FAIL. A halt makes the watcher exit 1, so
+    it mails FAIL.
+  - **State:** `${OUTPUT_ROOT}/flagship_chain/` holds `state.json`, `chain.log`
+    (one line per event), `watch_<job>.log` and `submit_<run>_<UTC>.log` (each
+    launcher's output). After a halt, fix the cause and
+    `start --from <run>`; the old state is kept as `state_<UTC>.json`.
+
 Overrides on the launch line (none needs a rebuild):
 
 | Knob | Default |
